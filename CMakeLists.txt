@@ -60,9 +60,12 @@ target_link_libraries(rlimgui PUBLIC
     imgui
 )
 
+find_package(Threads REQUIRED)
+
 add_executable(airframe
     src/main.cpp
     src/input/KeyboardInput.cpp
+    src/input/SerialInput.cpp
     src/input/VisionUdpInput.cpp
     src/physics/FlightModel.cpp
     src/ui/FlightHud.cpp
@@ -75,6 +78,7 @@ target_include_directories(airframe PRIVATE
 )
 target_link_libraries(airframe PRIVATE
     rlimgui
+    Threads::Threads
 )
 if(WIN32)
     target_link_libraries(airframe PRIVATE ws2_32)
@@ -85,3 +89,10 @@ if(MSVC)
 else()
     target_compile_options(airframe PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+add_custom_command(TARGET airframe POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_CURRENT_SOURCE_DIR}/assets
+        $<TARGET_FILE_DIR:airframe>/assets
+    COMMENT "Copying runtime font assets to output directory"
+)

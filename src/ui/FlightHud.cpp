@@ -427,7 +427,8 @@ void DrawHeadingStrip(ImDrawList* drawList,
 
 void FlightHud::Draw(const ViewportBounds& viewport,
                      const FlightState& flightState,
-                     const ControlState& controlState) const {
+                     const ControlState& controlState,
+                     ImFont* monoFont) const {
     if (viewport.width < 320 || viewport.height < 220) {
         return;
     }
@@ -448,6 +449,10 @@ void FlightHud::Draw(const ViewportBounds& viewport,
 
     ImGui::SetNextWindowPos(ImVec2(vpX, vpY), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(vpW, vpH), ImGuiCond_Always);
+
+    if (monoFont != nullptr) {
+        ImGui::PushFont(monoFont, 13.5f);
+    }
 
     if (ImGui::Begin("##FlightHudOverlay", nullptr, kHudOverlayFlags)) {
         ImDrawList* drawList = ImGui::GetWindowDrawList();
@@ -483,6 +488,10 @@ void FlightHud::Draw(const ViewportBounds& viewport,
             flightState.verticalSpeed);
     }
     ImGui::End();
+
+    if (monoFont != nullptr) {
+        ImGui::PopFont();
+    }
 }
 
 }  // namespace airframe

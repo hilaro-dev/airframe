@@ -50,3 +50,14 @@ This document records bugs, build/integration issues, and runtime obstacles enco
   1. Replaced the single sensitivity constant with asymmetric pitch ranges: `NOSE_PITCH_DOWN_RANGE = 0.6` (`delta < 0`) and `NOSE_PITCH_UP_RANGE = 1.35` (`delta > 0`) for smooth, progressive pitch-up travel.
   2. Added `PITCH_DEADZONE = 0.08` applied via `apply_deadzone` after scaling, smoothly rescaling outside `[-0.08, +0.08]` so resting hands hold cleanly at `0.0`.
 - **Prevention / Notes:** Tune bipolar 2D projection ratios asymmetrically when camera placement introduces directional foreshortening, and include a post-scale deadzone around neutral.
+
+### OBS-004: Windows CH340 USB-Serial RTS/Timeout Compatibility on Arduino UNO R3
+- **Date:** 2026-12-07
+- **Component:** `src/input/SerialInput` / `GcsLayout`
+- **Symptom:** Connecting to an Arduino UNO R3 clone using a CH340 USB-to-serial chip (`CH341SER.SYS`) on Windows failed to stream packets or hung/dropped connection silently without surfacing the Win32 error code or raw received lines.
+- **Root Cause:** CH340 Windows drivers are sensitive to two Win32 serial configuration details: disabling RTS (`RTS_CONTROL_DISABLE`) can leave some CH340 boards/auto-reset circuits inactive, and setting `ReadTotalTimeoutMultiplier = MAXDWORD` with `ReadTotalTimeoutConstant > 0` behaves inconsistently across USB-UART drivers. Additionally, transient framing glitches during UNO bootloader reset can cause `ReadFile` errors unless cleared via `ClearCommError`.
+- **Fix / Resolution:**
+  1. Normalized Windows port names to `\\.\<port>` and configured explicit `DCB` settings (`CBR_115200`, `8N1`, `DTR_CONTROL_ENABLE`, `RTS_CONTROL_ENABLE`, no flow control) plus `EscapeCommFunction(SETDTR/SETRTS)`.
+  2. Configured `COMMTIMEOUTS` with `ReadIntervalTimeout = MAXDWORD`, `ReadTotalTimeoutMultiplier = 0`, `ReadTotalTimeoutConstant = 10`, plus `PurgeComm` and `ClearCommError` recovery on non-fatal `ReadFile` errors and a `2 ms` sleep on zero-byte reads.
+  3. Added `Last Error` (including exact Win32 `GetLastError()` codes) and `Last Raw Line` diagnostics to `SerialInputTelemetry` and the `ARDUINO SERIAL` sidebar section.
+- **Prevention / Notes:** Always assert both `DTR_CONTROL_ENABLE` and `RTS_CONTROL_ENABLE` with `ReadTotalTimeoutMultiplier = 0` for non-overlapped Win32 serial readers targeting Arduino/CH340 adapters, and surface raw line + OS error telemetry in the GCS inspector.

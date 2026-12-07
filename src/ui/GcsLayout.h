@@ -1,9 +1,12 @@
 #pragma once
 
 #include "core/ControlState.h"
+#include "input/SerialInput.h"
 #include "input/VisionUdpInput.h"
 #include "physics/AircraftConfig.h"
 #include "physics/FlightModel.h"
+
+struct ImFont;
 
 namespace airframe {
 
@@ -34,13 +37,18 @@ struct ViewportBounds {
 
 struct GcsLayoutActions {
     bool resetRequested = false;
+    bool serialConnectRequested = false;
+    bool serialDisconnectRequested = false;
 };
 
 class GcsLayout {
 public:
-    static constexpr int kTopBarHeight = 36;
+    static constexpr int kTopBarHeight = 38;
 
+    void LoadFonts();
+    void ApplyTheme(bool darkMode);
     void ApplyStyle();
+
     ViewportBounds GetViewportBounds(int screenWidth, int screenHeight) const noexcept;
     GcsLayoutActions Draw(ControlState& controlState,
                           const FlightState& flightState,
@@ -48,6 +56,8 @@ public:
                           ControlMode& controlMode,
                           VisionUdpConfig& visionConfig,
                           const VisionUdpTelemetry& visionTelemetry,
+                          SerialInputConfig& serialConfig,
+                          const SerialInputTelemetry& serialTelemetry,
                           int screenWidth,
                           int screenHeight,
                           int fps);
@@ -57,9 +67,11 @@ public:
     void SetPaused(bool paused) noexcept;
     bool IsSidebarOpen() const noexcept;
     bool IsHudVisible() const noexcept;
+    bool IsDarkMode() const noexcept;
     bool IsVisionKeyboardThrottleEnabled() const noexcept;
     bool IsVisionPitchLockedToKeyboard() const noexcept;
     InputSource GetInputSource() const noexcept;
+    ImFont* GetMonoFont() const noexcept;
 
 private:
     int ComputeSidebarWidth(int screenWidth) const noexcept;
@@ -67,9 +79,18 @@ private:
     bool paused_ = false;
     bool sidebarOpen_ = true;
     bool hudVisible_ = true;
+    bool darkMode_ = false;
     bool visionKeyboardThrottle_ = true;
     bool visionLockPitchToKeyboard_ = false;
     InputSource inputSource_ = InputSource::Keyboard;
+#ifdef _WIN32
+    char serialPortBuf_[64] = "COM3";
+#else
+    char serialPortBuf_[64] = "/dev/ttyUSB0";
+#endif
+    bool serialPortInitialized_ = false;
+    ImFont* uiFont_ = nullptr;
+    ImFont* monoFont_ = nullptr;
 };
 
 }  // namespace airframe

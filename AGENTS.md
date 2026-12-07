@@ -6,12 +6,20 @@ Strict project rules that MUST be followed on every future prompt in this reposi
 
 ## 1. Visual & UI Style Rules
 
-- **Aesthetic**: Utilitarian desktop Ground Control Station (GCS) inspired by QGroundControl, Blender's viewport layout, and Google Earth Flight Simulator.
-- **Palette**:
-  - Background / surface tones: Matte dark charcoal/slate grays (`#181A1F`, `#22252B`)
-  - Borders: Crisp 1px borders (`#32363F`)
-  - Text: Off-white text
-  - Accents: Muted functional accents (aviation green for active states, amber for warnings, muted blue for selections)
+- **Aesthetic**: Utilitarian native desktop engineering, CAD, and Ground Control Station (GCS) aesthetic inspired by native CAD tools, QGroundControl, Blender's viewport layout, and Google Earth Flight Simulator.
+- **Themes & Palette (Dual Light / Dark)**:
+  - **Matte Light Mode (Default)**:
+    - Surfaces: Soft neutral off-white and cool light gray (`#F4F5F7` top bar, `#EAECEF` sidebar/panels)
+    - Inputs / frames: `#FFFFFF` with crisp 1px borders (`#D0D4DC`)
+    - Text: Deep charcoal (`#1C1E21`) primary text and muted gray (`#5C626E`) secondary text
+    - Functional accents: Muted steel blue (`#2B5B84`) for selections, muted forest green (`#1E7E34`) for active/connected states, and muted amber (`#B76E00`) for waiting/warning states
+  - **Matte Dark Mode**:
+    - Neutral matte charcoal grays (`#1C1C1E`, `#252528`, `#323236`) with crisp 1px borders and zero blue-purple tint
+    - Text: Off-white (`#E8E9EC`) primary text and muted gray (`#9A9DA4`) secondary text
+    - Functional accents: Muted steel blue (`#4A7BA7`), aviation green (`#459662`), and muted amber (`#C98A2E`)
+- **Typography**:
+  - Use a clean TrueType sans-serif font (`IBM Plex Sans`, OS fallback `Segoe UI` / `DejaVu Sans`) at ~15-16px for menus, labels, and UI controls.
+  - Use a clean TrueType monospace font (`IBM Plex Mono`, OS fallback `Consolas` / `DejaVu Sans Mono`) at ~14-15px for live numeric telemetry and HUD readouts so digits stay column-aligned without horizontal jitter.
 - **Strictly Forbidden**:
   - Purple-blue gradients
   - Neon colors
@@ -20,7 +28,7 @@ Strict project rules that MUST be followed on every future prompt in this reposi
   - Rounded bubbly SaaS styling
   - Emojis in UI text
 - **Layout**:
-  - Fixed slim top menu bar
+  - Fixed slim top menu bar with runtime Light/Dark theme switch
   - Collapsible side panel for telemetry and settings
   - Main 3D viewport taking up ~80% of the screen
 

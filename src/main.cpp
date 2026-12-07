@@ -1,5 +1,6 @@
 #include "core/ControlState.h"
 #include "input/KeyboardInput.h"
+#include "input/SerialInput.h"
 #include "input/VisionUdpInput.h"
 #include "physics/AircraftConfig.h"
 #include "physics/FlightModel.h"
@@ -15,21 +16,21 @@
 
 namespace {
 
-constexpr Color kViewportBgColor{24, 26, 31, 255};  // #181A1F
+constexpr Color kLightClearColor{234, 236, 239, 255};  // #EAECEF
+constexpr Color kDarkClearColor{28, 28, 30, 255};     // #1C1C1E
 
 }  // namespace
 
 int main() {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     InitWindow(1280, 720, "Airframe GCS");
-    SetWindowMinSize(1020, 540);
+    SetWindowMinSize(1140, 560);
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
 
-    rlImGuiSetup(true);
-
     airframe::ControlState controlState{};
     airframe::KeyboardInput keyboardInput{};
+    airframe::SerialInput serialInput{};
     airframe::VisionUdpInput visionUdpInput{};
     airframe::FlightModel flightModel{
         airframe::AircraftConfig{},
@@ -40,7 +41,11 @@ int main() {
     airframe::FlightHud flightHud{};
     airframe::GcsLayout gcsLayout{};
 
-    gcsLayout.ApplyStyle();
+    rlImGuiBeginInitImGui();
+    gcsLayout.LoadFonts();
+    gcsLayout.ApplyTheme(false);
+    rlImGuiEndInitImGui();
+
     visionUdpInput.Initialize();
     worldRenderer.Initialize();
     cameraController.Reset(
@@ -62,12 +67,15 @@ int main() {
 
         const airframe::InputSource activeInputSource = gcsLayout.GetInputSource();
         const bool visionActive = (activeInputSource == airframe::InputSource::VisionUdp);
+        const bool serialActive = (activeInputSource == airframe::InputSource::ArduinoSerial);
         const bool visionKbThrottle = gcsLayout.IsVisionKeyboardThrottleEnabled();
         const bool visionLockPitch = gcsLayout.IsVisionPitchLockedToKeyboard();
 
         if (activeInputSource != previousInputSource) {
             if (visionActive && !visionKbThrottle) {
                 visionUdpInput.SyncThrottle(controlState.throttle);
+            } else if (serialActive) {
+                serialInput.SyncThrottle(controlState.throttle);
             }
             previousInputSource = activeInputSource;
         }
@@ -89,6 +97,12 @@ int main() {
             visionMask.roll = true;
             visionMask.yaw = true;
             visionMask.throttle = !visionKbThrottle;
+        } else if (serialActive) {
+            kbMask.pitch = false;
+            kbMask.roll = false;
+            kbMask.yaw = false;
+            kbMask.throttle = false;
+            kbMask.cameraMode = true;
         }
 
         // Decoupled pipeline: InputBackend(s) -> ControlState -> FlightModel -> WorldRenderer
@@ -98,6 +112,12 @@ int main() {
             !gcsLayout.WantsKeyboardInput(),
             gcsLayout.IsPaused(),
             kbMask);
+
+        serialInput.Update(
+            controlState,
+            dt,
+            serialActive,
+            gcsLayout.IsPaused());
 
         visionUdpInput.Update(
             controlState,
@@ -140,7 +160,7 @@ int main() {
         }
 
         BeginDrawing();
-        ClearBackground(kViewportBgColor);
+        ClearBackground(gcsLayout.IsDarkMode() ? kDarkClearColor : kLightClearColor);
 
         if (viewportTarget.id != 0 && viewport.width > 0 && viewport.height > 0) {
             const Rectangle source{
@@ -158,7 +178,11 @@ int main() {
 
         rlImGuiBegin();
         if (gcsLayout.IsHudVisible()) {
-            flightHud.Draw(viewport, flightModel.GetState(), controlState);
+            flightHud.Draw(
+                viewport,
+                flightModel.GetState(),
+                controlState,
+                gcsLayout.GetMonoFont());
         }
         airframe::ControlMode controlMode = flightModel.GetControlMode();
         const airframe::GcsLayoutActions actions = gcsLayout.Draw(
@@ -168,6 +192,8 @@ int main() {
             controlMode,
             visionUdpInput.GetMutableConfig(),
             visionUdpInput.GetTelemetry(),
+            serialInput.GetMutableConfig(),
+            serialInput.GetTelemetry(),
             screenWidth,
             screenHeight,
             GetFPS());
@@ -176,9 +202,17 @@ int main() {
 
         EndDrawing();
 
+        if (actions.serialConnectRequested) {
+            serialInput.Connect();
+        }
+        if (actions.serialDisconnectRequested) {
+            serialInput.Disconnect();
+        }
+
         if (actions.resetRequested) {
             controlState.Reset();
             keyboardInput.Reset();
+            serialInput.Reset();
             visionUdpInput.Reset();
             flightModel.Reset();
             cameraController.Reset(
@@ -192,6 +226,7 @@ int main() {
         UnloadRenderTexture(viewportTarget);
     }
 
+    serialInput.Disconnect();
     visionUdpInput.Shutdown();
     worldRenderer.Shutdown();
     rlImGuiShutdown();
