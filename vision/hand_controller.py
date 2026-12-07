@@ -4,11 +4,30 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from enum import Enum
 import math
 import socket
 import sys
 import time
 from typing import Any, Sequence
+
+# Tuning constants
+NOSE_TILT_PITCH_SENSITIVITY = 0.60
+MIN_PALM_WIDTH = 0.05
+ROLL_MAX_DEG = 45.0
+HEIGHT_PITCH_HALF_SPAN_Y = 0.25
+DEFAULT_THROTTLE = 0.5
+DEFAULT_EMA_ALPHA = 0.35
+
+
+class PitchMode(str, Enum):
+    NOSE_TILT = "nose-tilt"
+    HEIGHT = "height"
+
+    def label(self) -> str:
+        if self is PitchMode.NOSE_TILT:
+            return "PITCH: NOSE-TILT"
+        return "PITCH: HEIGHT"
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -20,16 +39,20 @@ class ControllerConfig:
     host: str = "127.0.0.1"
     port: int = 5005
     camera_index: int = 0
-    roll_max_deg: float = 45.0
-    pitch_half_span_y: float = 0.25
-    default_throttle: float = 0.5
-    ema_alpha: float = 0.35
+    pitch_mode: PitchMode = PitchMode.NOSE_TILT
+    nose_tilt_sensitivity: float = NOSE_TILT_PITCH_SENSITIVITY
+    min_palm_width: float = MIN_PALM_WIDTH
+    roll_max_deg: float = ROLL_MAX_DEG
+    pitch_half_span_y: float = HEIGHT_PITCH_HALF_SPAN_Y
+    default_throttle: float = DEFAULT_THROTTLE
+    ema_alpha: float = DEFAULT_EMA_ALPHA
 
 
 @dataclass
 class CalibrationState:
     calibrated: bool = False
     neutral_roll_deg: float = 0.0
+    neutral_nose_pitch: float = 0.0
     neutral_pitch_y: float = 0.50
 
 
@@ -38,9 +61,11 @@ class ControlSample:
     pitch: float = 0.0
     roll: float = 0.0
     yaw: float = 0.0
-    throttle: float = 0.5
+    throttle: float = DEFAULT_THROTTLE
     raw_roll_deg: float = 0.0
+    raw_nose_pitch: float = 0.0
     palm_y: float = 0.50
+    pitch_mode: PitchMode = PitchMode.NOSE_TILT
     hand_detected: bool = False
 
 
@@ -68,6 +93,55 @@ def compute_knuckle_roll_deg(
     return math.degrees(math.atan2(dy, max(dx, 1e-6)))
 
 
+def compute_avg_central_fingertips(image_landmarks: Sequence[Any]) -> tuple[float, float]:
+    """Return average 2D (x, y) of Index Tip (#8), Middle Tip (#12), and Ring Tip (#16)."""
+    if len(image_landmarks) < 17:
+        raise ValueError("Expected at least 17 MediaPipe hand landmarks")
+    avg_x = (
+        float(image_landmarks[8].x)
+        + float(image_landmarks[12].x)
+        + float(image_landmarks[16].x)
+    ) / 3.0
+    avg_y = (
+        float(image_landmarks[8].y)
+        + float(image_landmarks[12].y)
+        + float(image_landmarks[16].y)
+    ) / 3.0
+    return avg_x, avg_y
+
+
+def compute_palm_width_2d(
+    image_landmarks: Sequence[Any],
+    min_width: float = MIN_PALM_WIDTH,
+) -> float:
+    """Return 2D Euclidean distance between Index MCP (#5) and Pinky MCP (#17)."""
+    if len(image_landmarks) < 18:
+        raise ValueError("Expected 21 MediaPipe hand landmarks")
+    dx = float(image_landmarks[17].x) - float(image_landmarks[5].x)
+    dy = float(image_landmarks[17].y) - float(image_landmarks[5].y)
+    return max(math.hypot(dx, dy), max(min_width, 1e-4))
+
+
+def compute_nose_tilt_pitch_raw(
+    image_landmarks: Sequence[Any],
+    min_width: float = MIN_PALM_WIDTH,
+) -> float:
+    """Return scale-normalized 2D nose-tilt ratio: (wrist.y - avg_tips.y) / palm_width."""
+    _, avg_tips_y = compute_avg_central_fingertips(image_landmarks)
+    palm_width = compute_palm_width_2d(image_landmarks, min_width)
+    return (float(image_landmarks[0].y) - avg_tips_y) / palm_width
+
+
+def map_nose_tilt_to_pitch(
+    raw_nose_pitch: float,
+    neutral_nose_pitch: float,
+    sensitivity: float = NOSE_TILT_PITCH_SENSITIVITY,
+) -> float:
+    """Scale nose-tilt ratio offset relative to neutral into [-1.0, 1.0]."""
+    scale = max(sensitivity, 1e-4)
+    return clamp((float(raw_nose_pitch) - float(neutral_nose_pitch)) / scale, -1.0, 1.0)
+
+
 def compute_palm_center_y(image_landmarks: Sequence[Any]) -> float:
     """Return normalized 2D vertical palm center (midpoint of Wrist #0 and Middle MCP #9)."""
     if len(image_landmarks) < 10:
@@ -91,23 +165,35 @@ def format_udp_packet(pitch: float, roll: float, yaw: float, throttle: float) ->
 
 
 class HandControlProcessor:
-    """Converts flat-hand 2D knuckle roll and palm height into smoothed UAV controls."""
+    """Converts 2D hand landmarks into smoothed, calibrated UAV controls."""
 
     def __init__(self, config: ControllerConfig | None = None) -> None:
         self.config = config if config is not None else ControllerConfig()
         self.calibration = CalibrationState()
+        self.pitch_mode: PitchMode = self.config.pitch_mode
         self._last_raw_roll_deg = 0.0
+        self._last_raw_nose_pitch = 0.0
         self._last_palm_y = 0.50
         self._last_hand_detected = False
         self._has_smoothed = False
         self._pitch = 0.0
         self._roll = 0.0
 
+    def toggle_pitch_mode(self) -> PitchMode:
+        """Toggle between Nose-Tilt Pitch (default) and Height Pitch."""
+        self.pitch_mode = (
+            PitchMode.HEIGHT
+            if self.pitch_mode is PitchMode.NOSE_TILT
+            else PitchMode.NOSE_TILT
+        )
+        return self.pitch_mode
+
     def calibrate(self) -> bool:
-        """Capture current knuckle roll angle and palm vertical Y as neutral (0.0, 0.0)."""
+        """Capture neutral offsets for Roll, Nose-Tilt Pitch, and Height Pitch."""
         if not self._last_hand_detected:
             return False
         self.calibration.neutral_roll_deg = self._last_raw_roll_deg
+        self.calibration.neutral_nose_pitch = self._last_raw_nose_pitch
         self.calibration.neutral_pitch_y = clamp(self._last_palm_y, 0.05, 0.95)
         self.calibration.calibrated = True
         return True
@@ -118,19 +204,32 @@ class HandControlProcessor:
         aspect_ratio: float = 1.0,
     ) -> ControlSample:
         raw_roll_deg = compute_knuckle_roll_deg(image_landmarks, aspect_ratio)
+        raw_nose_pitch = compute_nose_tilt_pitch_raw(
+            image_landmarks,
+            self.config.min_palm_width,
+        )
         palm_y = compute_palm_center_y(image_landmarks)
 
         self._last_raw_roll_deg = raw_roll_deg
+        self._last_raw_nose_pitch = raw_nose_pitch
         self._last_palm_y = palm_y
         self._last_hand_detected = True
 
         rel_roll_deg = raw_roll_deg - self.calibration.neutral_roll_deg
         target_roll = clamp(rel_roll_deg / max(self.config.roll_max_deg, 1.0), -1.0, 1.0)
-        target_pitch = map_height_to_pitch(
-            palm_y,
-            self.calibration.neutral_pitch_y,
-            self.config.pitch_half_span_y,
-        )
+
+        if self.pitch_mode is PitchMode.NOSE_TILT:
+            target_pitch = map_nose_tilt_to_pitch(
+                raw_nose_pitch,
+                self.calibration.neutral_nose_pitch,
+                self.config.nose_tilt_sensitivity,
+            )
+        else:
+            target_pitch = map_height_to_pitch(
+                palm_y,
+                self.calibration.neutral_pitch_y,
+                self.config.pitch_half_span_y,
+            )
 
         alpha = clamp(self.config.ema_alpha, 0.01, 1.0)
         if not self._has_smoothed:
@@ -147,7 +246,9 @@ class HandControlProcessor:
             yaw=0.0,
             throttle=clamp(self.config.default_throttle, 0.0, 1.0),
             raw_roll_deg=raw_roll_deg,
+            raw_nose_pitch=raw_nose_pitch,
             palm_y=palm_y,
+            pitch_mode=self.pitch_mode,
             hand_detected=True,
         )
 
@@ -166,7 +267,9 @@ class HandControlProcessor:
             yaw=0.0,
             throttle=clamp(self.config.default_throttle, 0.0, 1.0),
             raw_roll_deg=self._last_raw_roll_deg,
+            raw_nose_pitch=self._last_raw_nose_pitch,
             palm_y=self._last_palm_y,
+            pitch_mode=self.pitch_mode,
             hand_detected=False,
         )
 
@@ -293,50 +396,51 @@ def draw_debug_overlay(
     top_h = 36
     bottom_h = 72
 
-    # 1. Calibrated horizontal neutral pitch reference line & +/-1.0 envelope ticks
     neutral_y_px = int(round(clamp(calibration.neutral_pitch_y, 0.05, 0.95) * (h - 1)))
     neutral_y_px = max(top_h + 14, min(h - bottom_h - 14, neutral_y_px))
-    ref_color = col_green if calibration.calibrated else col_amber
 
-    _draw_dashed_horizontal_line(cv2, frame, 12, w - 12, neutral_y_px, ref_color)
-    cv2.putText(
-        frame,
-        "NEUTRAL PITCH",
-        (14, max(top_h + 14, neutral_y_px - 6)),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.38,
-        ref_color,
-        1,
-        cv2.LINE_AA,
-    )
+    # 1. Height-mode reference line (hidden when in NOSE-TILT mode)
+    if sample.pitch_mode is PitchMode.HEIGHT:
+        ref_color = col_green if calibration.calibrated else col_amber
+        _draw_dashed_horizontal_line(cv2, frame, 12, w - 12, neutral_y_px, ref_color)
+        cv2.putText(
+            frame,
+            "NEUTRAL PITCH",
+            (14, max(top_h + 14, neutral_y_px - 6)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.38,
+            ref_color,
+            1,
+            cv2.LINE_AA,
+        )
 
-    span_px = int(round(config.pitch_half_span_y * h))
-    top_limit_px = max(top_h + 8, neutral_y_px - span_px)
-    bot_limit_px = min(h - bottom_h - 8, neutral_y_px + span_px)
-    cv2.line(frame, (w - 28, top_limit_px), (w - 12, top_limit_px), col_muted, 1)
-    cv2.line(frame, (w - 28, bot_limit_px), (w - 12, bot_limit_px), col_muted, 1)
-    cv2.putText(
-        frame,
-        "+1",
-        (w - 48, top_limit_px + 4),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.36,
-        col_muted,
-        1,
-        cv2.LINE_AA,
-    )
-    cv2.putText(
-        frame,
-        "-1",
-        (w - 48, bot_limit_px + 4),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.36,
-        col_muted,
-        1,
-        cv2.LINE_AA,
-    )
+        span_px = int(round(config.pitch_half_span_y * h))
+        top_limit_px = max(top_h + 8, neutral_y_px - span_px)
+        bot_limit_px = min(h - bottom_h - 8, neutral_y_px + span_px)
+        cv2.line(frame, (w - 28, top_limit_px), (w - 12, top_limit_px), col_muted, 1)
+        cv2.line(frame, (w - 28, bot_limit_px), (w - 12, bot_limit_px), col_muted, 1)
+        cv2.putText(
+            frame,
+            "+1",
+            (w - 48, top_limit_px + 4),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.36,
+            col_muted,
+            1,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            frame,
+            "-1",
+            (w - 48, bot_limit_px + 4),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.36,
+            col_muted,
+            1,
+            cv2.LINE_AA,
+        )
 
-    # 2. Hand landmarks, knuckle roll axis, and height pitch deflection line
+    # 2. Hand landmarks, knuckle roll axis, and active pitch visual cue
     if image_landmarks is not None and len(image_landmarks) >= 21:
         points = [
             (
@@ -351,12 +455,22 @@ def draw_debug_overlay(
         # Knuckle roll axis (#5 -> #17)
         cv2.line(frame, points[5], points[17], col_green, 2, cv2.LINE_AA)
 
-        # Palm center (#0 & #9 midpoint) and vertical offset from neutral pitch line
-        palm_cx = (points[0][0] + points[9][0]) // 2
-        palm_cy = max(top_h + 4, min(h - bottom_h - 4, (points[0][1] + points[9][1]) // 2))
-        cv2.line(frame, (palm_cx, neutral_y_px), (palm_cx, palm_cy), col_blue, 2, cv2.LINE_AA)
-        cv2.line(frame, (palm_cx - 6, palm_cy), (palm_cx + 6, palm_cy), col_text, 1)
-        cv2.circle(frame, (palm_cx, palm_cy), 3, col_blue, -1, cv2.LINE_AA)
+        if sample.pitch_mode is PitchMode.NOSE_TILT:
+            avg_x_norm, avg_y_norm = compute_avg_central_fingertips(image_landmarks)
+            avg_tip_pt = (
+                int(clamp(avg_x_norm, 0.0, 1.0) * (w - 1)),
+                int(clamp(avg_y_norm, 0.0, 1.0) * (h - 1)),
+            )
+            wrist_pt = points[0]
+            cv2.line(frame, wrist_pt, avg_tip_pt, col_blue, 2, cv2.LINE_AA)
+            cv2.circle(frame, wrist_pt, 4, col_text, 1, cv2.LINE_AA)
+            cv2.circle(frame, avg_tip_pt, 4, col_blue, -1, cv2.LINE_AA)
+        else:
+            palm_cx = (points[0][0] + points[9][0]) // 2
+            palm_cy = max(top_h + 4, min(h - bottom_h - 4, (points[0][1] + points[9][1]) // 2))
+            cv2.line(frame, (palm_cx, neutral_y_px), (palm_cx, palm_cy), col_blue, 2, cv2.LINE_AA)
+            cv2.line(frame, (palm_cx - 6, palm_cy), (palm_cx + 6, palm_cy), col_text, 1)
+            cv2.circle(frame, (palm_cx, palm_cy), 3, col_blue, -1, cv2.LINE_AA)
 
         for pt in points:
             cv2.circle(frame, pt, 2, col_text, -1, cv2.LINE_AA)
@@ -365,12 +479,13 @@ def draw_debug_overlay(
     cv2.rectangle(frame, (0, 0), (w, top_h), col_bg_dark, -1)
     cv2.line(frame, (0, top_h), (w, top_h), col_border, 1)
 
+    mode_text = sample.pitch_mode.label()
     cv2.putText(
         frame,
-        "MODE: TOY PLANE",
+        mode_text,
         (12, 23),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.48,
+        0.46,
         col_text,
         1,
         cv2.LINE_AA,
@@ -381,9 +496,9 @@ def draw_debug_overlay(
     cv2.putText(
         frame,
         cal_text,
-        (178, 23),
+        (188, 23),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.44,
+        0.43,
         cal_col,
         1,
         cv2.LINE_AA,
@@ -394,7 +509,7 @@ def draw_debug_overlay(
     cv2.putText(
         frame,
         right_info,
-        (max(370, w - info_w - 12), 23),
+        (max(390, w - info_w - 12), 23),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.42,
         col_muted,
@@ -467,10 +582,10 @@ def draw_debug_overlay(
 
     cv2.putText(
         frame,
-        "C: Calibrate Neutral   |   Q / ESC: Quit",
+        "C: Calibrate Neutral  |  M: Toggle Pitch Mode  |  Q / ESC: Quit",
         (14, h - 11),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.42,
+        0.41,
         col_muted,
         1,
         cv2.LINE_AA,
@@ -485,22 +600,29 @@ def parse_args(argv: Sequence[str] | None = None) -> ControllerConfig:
     parser.add_argument("--port", type=int, default=5005, help="Target UDP port (default: 5005)")
     parser.add_argument("--camera", type=int, default=0, help="OpenCV webcam index (default: 0)")
     parser.add_argument(
+        "--pitch-mode",
+        choices=[m.value for m in PitchMode],
+        default=PitchMode.NOSE_TILT.value,
+        help="Initial pitch mode: nose-tilt (default) or height",
+    )
+    parser.add_argument(
         "--alpha",
         type=float,
-        default=0.35,
-        help="Exponential smoothing factor in (0, 1] (default: 0.35)",
+        default=DEFAULT_EMA_ALPHA,
+        help=f"Exponential smoothing factor in (0, 1] (default: {DEFAULT_EMA_ALPHA})",
     )
     parser.add_argument(
         "--throttle",
         type=float,
-        default=0.5,
-        help="Fixed default throttle sent in UDP packets [0..1] (default: 0.5)",
+        default=DEFAULT_THROTTLE,
+        help=f"Fixed default throttle sent in UDP packets [0..1] (default: {DEFAULT_THROTTLE})",
     )
     args = parser.parse_args(argv)
     return ControllerConfig(
         host=args.host,
         port=args.port,
         camera_index=args.camera,
+        pitch_mode=PitchMode(args.pitch_mode),
         default_throttle=clamp(args.throttle, 0.0, 1.0),
         ema_alpha=clamp(args.alpha, 0.01, 1.0),
     )
@@ -577,6 +699,8 @@ def run_controller(config: ControllerConfig) -> int:
                 break
             if key in (ord("c"), ord("C")):
                 processor.calibrate()
+            if key in (ord("m"), ord("M")):
+                processor.toggle_pitch_mode()
     finally:
         hands.close()
         cap.release()

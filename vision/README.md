@@ -30,15 +30,17 @@ pip install -r vision/requirements.txt
 python vision/hand_controller.py
 ```
 
-Optional flags: `--host 127.0.0.1`, `--port 5005`, `--camera 0`, `--alpha 0.35`, `--throttle 0.5`.
+Optional flags: `--host 127.0.0.1`, `--port 5005`, `--camera 0`, `--pitch-mode nose-tilt|height`, `--alpha 0.35`, `--throttle 0.5`.
 
 ## Toy Plane Mode Controls & Hotkeys
 
 Hold your hand flat in front of the webcam like a toy airplane (fingers pointing toward the camera):
 
-- **Roll**: Tilt your hand left/right across the knuckles (`+/- 45 deg` in 2D image space -> `-1.0` to `+1.0`).
-- **Pitch (Height-Based)**: Raise your hand above the horizontal **NEUTRAL PITCH** line to pitch up (`+1.0`) or lower below it to pitch down (`-1.0`).
+- **Roll**: Tilt your hand left/right across the knuckles (`#5 -> #17`, `+/- 45 deg` in 2D image space -> `-1.0` to `+1.0`).
+- **Pitch - Nose-Tilt (Default)**: Tilt your fingertips (`#8/#12/#16`) up/down relative to your wrist (`#0`), normalized by 2D palm width (`#5 -> #17`) and calibrated neutral offset.
+- **Pitch - Height (Toggle with `M`)**: Raise your hand above the horizontal **NEUTRAL PITCH** line to pitch up (`+1.0`) or lower below it to pitch down (`-1.0`).
 - **Yaw**: Fixed at `0.0` (aircraft banks to turn).
 - **Throttle**: Sends a fixed `0.5` default over UDP while Airframe uses keyboard throttle (`Up/Down` or `Shift/Ctrl`) by default.
-- **`C`**: Calibrate both current knuckle roll angle and current vertical hand height as the neutral `(0.0, 0.0)` reference.
+- **`C`**: Calibrate neutral offsets for Roll, Nose-Tilt Pitch, and Height Pitch simultaneously.
+- **`M`**: Toggle between `PITCH: NOSE-TILT` and `PITCH: HEIGHT`.
 - **`Q` / `ESC`**: Quit the vision controller.
