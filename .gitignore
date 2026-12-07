@@ -1,0 +1,20 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+
+# IDE and local editor files
+.vs/
+.vscode/
+.cache/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+
+# Runtime generated files
+imgui.ini
+
+# OS artifacts
+.DS_Store
+Thumbs.db
