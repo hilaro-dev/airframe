@@ -12,7 +12,9 @@ import time
 from typing import Any, Sequence
 
 # Tuning constants
-NOSE_TILT_PITCH_SENSITIVITY = 0.60
+NOSE_PITCH_DOWN_RANGE = 0.6
+NOSE_PITCH_UP_RANGE = 1.35
+PITCH_DEADZONE = 0.08
 MIN_PALM_WIDTH = 0.05
 ROLL_MAX_DEG = 45.0
 HEIGHT_PITCH_HALF_SPAN_Y = 0.25
@@ -34,13 +36,28 @@ def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+def apply_deadzone(value: float, deadzone: float) -> float:
+    """Zero small deflections inside deadzone and rescale the remaining range smoothly."""
+    clamped = clamp(float(value), -1.0, 1.0)
+    dz = clamp(float(deadzone), 0.0, 0.95)
+    if dz <= 0.0:
+        return clamped
+    mag = abs(clamped)
+    if mag <= dz:
+        return 0.0
+    rescaled = (mag - dz) / max(1.0 - dz, 1e-6)
+    return rescaled if clamped >= 0.0 else -rescaled
+
+
 @dataclass
 class ControllerConfig:
     host: str = "127.0.0.1"
     port: int = 5005
     camera_index: int = 0
     pitch_mode: PitchMode = PitchMode.NOSE_TILT
-    nose_tilt_sensitivity: float = NOSE_TILT_PITCH_SENSITIVITY
+    nose_pitch_down_range: float = NOSE_PITCH_DOWN_RANGE
+    nose_pitch_up_range: float = NOSE_PITCH_UP_RANGE
+    pitch_deadzone: float = PITCH_DEADZONE
     min_palm_width: float = MIN_PALM_WIDTH
     roll_max_deg: float = ROLL_MAX_DEG
     pitch_half_span_y: float = HEIGHT_PITCH_HALF_SPAN_Y
@@ -135,11 +152,19 @@ def compute_nose_tilt_pitch_raw(
 def map_nose_tilt_to_pitch(
     raw_nose_pitch: float,
     neutral_nose_pitch: float,
-    sensitivity: float = NOSE_TILT_PITCH_SENSITIVITY,
+    up_range: float = NOSE_PITCH_UP_RANGE,
+    down_range: float = NOSE_PITCH_DOWN_RANGE,
+    deadzone: float = PITCH_DEADZONE,
 ) -> float:
-    """Scale nose-tilt ratio offset relative to neutral into [-1.0, 1.0]."""
-    scale = max(sensitivity, 1e-4)
-    return clamp((float(raw_nose_pitch) - float(neutral_nose_pitch)) / scale, -1.0, 1.0)
+    """Scale asymmetric nose-tilt ratio offset relative to neutral into [-1.0, 1.0]."""
+    delta = float(raw_nose_pitch) - float(neutral_nose_pitch)
+    if delta > 0.0:
+        scaled = delta / max(up_range, 1e-4)
+    elif delta < 0.0:
+        scaled = delta / max(down_range, 1e-4)
+    else:
+        scaled = 0.0
+    return apply_deadzone(clamp(scaled, -1.0, 1.0), deadzone)
 
 
 def compute_palm_center_y(image_landmarks: Sequence[Any]) -> float:
@@ -222,7 +247,9 @@ class HandControlProcessor:
             target_pitch = map_nose_tilt_to_pitch(
                 raw_nose_pitch,
                 self.calibration.neutral_nose_pitch,
-                self.config.nose_tilt_sensitivity,
+                self.config.nose_pitch_up_range,
+                self.config.nose_pitch_down_range,
+                self.config.pitch_deadzone,
             )
         else:
             target_pitch = map_height_to_pitch(

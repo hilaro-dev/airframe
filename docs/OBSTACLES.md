@@ -40,3 +40,13 @@ This document records bugs, build/integration issues, and runtime obstacles enco
   1. Switched default pitch extraction to scale-normalized 2D **Nose-Tilt Pitch**: `raw_pitch = (wrist.y - avg_tips.y) / max(palm_width, 0.05)`, where `avg_tips` averages Index Tip (`#8`), Middle Tip (`#12`), and Ring Tip (`#16`), and `palm_width` is the 2D Euclidean knuckle span (`#5 -> #17`). Subtracted the calibrated neutral offset and scaled by `NOSE_TILT_PITCH_SENSITIVITY` (`0.60`).
   2. Kept 2D knuckle roll (`#5 -> #17`) and retained Height Pitch as a toggleable mode (`M` hotkey) so either pitch style can be chosen at runtime, with `C` calibrating Roll, Nose-Tilt Pitch, and Height Pitch simultaneously.
 - **Prevention / Notes:** Prefer scale-normalized 2D landmark ratios over monocular 3D Z-depth for webcam gesture axes pointing along the camera optical axis.
+
+### OBS-003: Asymmetric Camera Perspective Scaling in 2D Nose-Tilt Pitch
+- **Date:** 2026-12-07
+- **Component:** `vision/hand_controller.py` (2D Nose-Tilt Pitch Scaling & Deadzone)
+- **Symptom:** With symmetric Nose-Tilt pitch sensitivity (`+/- 0.60`), tilting the fingers upward saturated rapidly to `+1.0` and resting-hand posture drifted upward, whereas pitching downward felt progressive.
+- **Root Cause:** From a laptop/monitor webcam elevated slightly above or aligned with a flat hand, upward finger rotation projects almost perpendicularly onto the 2D image plane (producing large positive `(wrist.y - avg_tips.y) / palm_width` deltas), whereas downward tilt foreshortens toward the lens and desk surface (producing smaller negative deltas). Minor resting finger tremor around neutral also registers as small positive ratio drift without a deadzone.
+- **Fix / Resolution:**
+  1. Replaced the single sensitivity constant with asymmetric pitch ranges: `NOSE_PITCH_DOWN_RANGE = 0.6` (`delta < 0`) and `NOSE_PITCH_UP_RANGE = 1.35` (`delta > 0`) for smooth, progressive pitch-up travel.
+  2. Added `PITCH_DEADZONE = 0.08` applied via `apply_deadzone` after scaling, smoothly rescaling outside `[-0.08, +0.08]` so resting hands hold cleanly at `0.0`.
+- **Prevention / Notes:** Tune bipolar 2D projection ratios asymmetrically when camera placement introduces directional foreshortening, and include a post-scale deadzone around neutral.
