@@ -1,6 +1,6 @@
 # Airframe Vision Hand Controller
 
-One-handed webcam controller using MediaPipe Hands (`max_num_hands=1`) to stream normalized `pitch,roll,yaw,throttle` commands to Airframe GCS over localhost UDP (`127.0.0.1:5005`).
+One-handed webcam controller in **Toy Plane Mode** using MediaPipe Hands (`max_num_hands=1`) to stream normalized `pitch,roll,yaw,throttle` commands to Airframe GCS over localhost UDP (`127.0.0.1:5005`).
 
 ## Setup
 
@@ -23,20 +23,22 @@ pip install -r vision/requirements.txt
 ## Run
 
 1. Launch Airframe GCS (`.\build\Debug\airframe.exe` or `./build/airframe`).
-2. In the top bar **Input** dropdown, select **Vision UDP**.
+2. In the top bar **Input** dropdown, select **Vision UDP** (auto-selects **Stabilized** control mode, with **Keyboard Throttle** enabled by default).
 3. Start the vision controller:
 
 ```powershell
 python vision/hand_controller.py
 ```
 
-Optional flags: `--host 127.0.0.1`, `--port 5005`, `--camera 0`, `--alpha 0.35`.
+Optional flags: `--host 127.0.0.1`, `--port 5005`, `--camera 0`, `--alpha 0.35`, `--throttle 0.5`.
 
-## Hand Controls & Hotkeys
+## Toy Plane Mode Controls & Hotkeys
 
-- **Roll**: Tilt your hand left/right across the knuckles (`+/- 45 deg` -> `-1.0` to `+1.0`).
-- **Pitch**: Tilt your palm forward/back relative to your calibrated neutral angle (`+/- 40 deg` -> `-1.0` to `+1.0`).
+Hold your hand flat in front of the webcam like a toy airplane (fingers pointing toward the camera):
+
+- **Roll**: Tilt your hand left/right across the knuckles (`+/- 45 deg` in 2D image space -> `-1.0` to `+1.0`).
+- **Pitch (Height-Based)**: Raise your hand above the horizontal **NEUTRAL PITCH** line to pitch up (`+1.0`) or lower below it to pitch down (`-1.0`).
 - **Yaw**: Fixed at `0.0` (aircraft banks to turn).
-- **Throttle**: Move your wrist vertically within the right-hand active zone (`0%` bottom to `100%` top).
-- **`C`**: Calibrate current palm pitch/roll as the neutral `(0.0, 0.0)` reference.
+- **Throttle**: Sends a fixed `0.5` default over UDP while Airframe uses keyboard throttle (`Up/Down` or `Shift/Ctrl`) by default.
+- **`C`**: Calibrate both current knuckle roll angle and current vertical hand height as the neutral `(0.0, 0.0)` reference.
 - **`Q` / `ESC`**: Quit the vision controller.

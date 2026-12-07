@@ -59,7 +59,7 @@ cmake --build build -j
 | `ControlState` (`src/core/ControlState.h`) | Normalized control input container (`pitch`, `roll`, `yaw`, `throttle`, `flaps`, `cameraMode`) | Implemented |
 | `KeyboardInput` (`src/input/KeyboardInput.h/.cpp`) | Smooth axis slew/return, potentiometer throttle, and camera mode key mapping into `ControlState` | Implemented |
 | `VisionUdpInput` (`src/input/VisionUdpInput.h/.cpp`) | Non-blocking Winsock2/POSIX localhost UDP receiver (`127.0.0.1:5005`), deadzone, exponential smoothing, and timeout failsafe into `ControlState` | Implemented |
-| `Vision Hand Controller` (`vision/hand_controller.py`) | MediaPipe Hands 3D palm orientation (pitch/roll), wrist-Y throttle, neutral calibration, EMA smoothing, and UTF-8 UDP sender | Implemented |
+| `Vision Hand Controller` (`vision/hand_controller.py`) | Toy Plane Mode MediaPipe Hands 2D knuckle roll, height-based pitch, neutral roll/height calibration, EMA smoothing, and UTF-8 UDP sender | Implemented |
 | `AircraftConfig` (`src/physics/AircraftConfig.h`) | Dedicated aircraft tuning, geometry, and `FlightPhysicsMode` parameters decoupled from rendering | Implemented |
 | `FlightModel` (`src/physics/FlightModel.h/.cpp`) | Quaternion-based Simplified Kinematic flight physics (ground collision clamp, runway reset, telemetry) | Implemented |
 | `CameraController` (`src/world/CameraController.h/.cpp`) | 3-mode camera system (spring-damped Chase, Nose/HUD, tracking Tower) | Implemented |

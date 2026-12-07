@@ -158,6 +158,9 @@ void EnforceAircraftConfigInvariants(AircraftConfig& config) noexcept {
     config.takeoffSpeed = std::clamp(config.takeoffSpeed, config.minSpeed, config.maxSpeed);
     config.cruiseSpeed =
         std::clamp(0.5f * (config.minFlightSpeed + config.maxSpeed), 1.0f, config.maxSpeed);
+    config.maxPitchAngleDeg = std::clamp(config.maxPitchAngleDeg, 5.0f, 80.0f);
+    config.maxRollAngleDeg = std::clamp(config.maxRollAngleDeg, 5.0f, 85.0f);
+    config.attitudeStiffness = std::clamp(config.attitudeStiffness, 0.5f, 20.0f);
 }
 
 }  // namespace
@@ -255,6 +258,7 @@ ViewportBounds GcsLayout::GetViewportBounds(int screenWidth, int screenHeight) c
 GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                                  const FlightState& flightState,
                                  AircraftConfig& aircraftConfig,
+                                 ControlMode& controlMode,
                                  VisionUdpConfig& visionConfig,
                                  const VisionUdpTelemetry& visionTelemetry,
                                  int screenWidth,
@@ -291,7 +295,7 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
 
         DrawVerticalSeparator(itemHeight);
 
-        if (ImGui::Button(paused_ ? "Play###PlayPause" : "Pause###PlayPause", ImVec2(58.0f, 0.0f))) {
+        if (ImGui::Button(paused_ ? "Play###PlayPause" : "Pause###PlayPause", ImVec2(54.0f, 0.0f))) {
             paused_ = !paused_;
         }
         ImGui::SameLine();
@@ -300,7 +304,7 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                            paused_ ? "PAUSED" : "RUN");
 
         ImGui::SameLine();
-        if (ImGui::Button("Reset", ImVec2(54.0f, 0.0f))) {
+        if (ImGui::Button("Reset", ImVec2(50.0f, 0.0f))) {
             actions.resetRequested = true;
         }
 
@@ -309,11 +313,12 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(kColorTextMuted, "Input");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(116.0f);
+        ImGui::SetNextItemWidth(106.0f);
         if (ImGui::BeginCombo("##InputSource", InputSourceToString(inputSource_))) {
             const bool isKeyboard = (inputSource_ == InputSource::Keyboard);
             if (ImGui::Selectable("Keyboard", isKeyboard)) {
                 inputSource_ = InputSource::Keyboard;
+                controlMode = ControlMode::Rate;
             }
             if (isKeyboard) {
                 ImGui::SetItemDefaultFocus();
@@ -322,6 +327,7 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
             const bool isVisionUdp = (inputSource_ == InputSource::VisionUdp);
             if (ImGui::Selectable("Vision UDP", isVisionUdp)) {
                 inputSource_ = InputSource::VisionUdp;
+                controlMode = ControlMode::Stabilized;
             }
             if (isVisionUdp) {
                 ImGui::SetItemDefaultFocus();
@@ -330,6 +336,32 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
             ImGui::BeginDisabled(true);
             ImGui::Selectable("Arduino Serial (Soon)", false);
             ImGui::EndDisabled();
+
+            ImGui::EndCombo();
+        }
+
+        DrawVerticalSeparator(itemHeight);
+
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(kColorTextMuted, "Mode");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(98.0f);
+        if (ImGui::BeginCombo("##ControlMode", ControlModeToString(controlMode))) {
+            const bool isRate = (controlMode == ControlMode::Rate);
+            if (ImGui::Selectable("Rate", isRate)) {
+                controlMode = ControlMode::Rate;
+            }
+            if (isRate) {
+                ImGui::SetItemDefaultFocus();
+            }
+
+            const bool isStabilized = (controlMode == ControlMode::Stabilized);
+            if (ImGui::Selectable("Stabilized", isStabilized)) {
+                controlMode = ControlMode::Stabilized;
+            }
+            if (isStabilized) {
+                ImGui::SetItemDefaultFocus();
+            }
 
             ImGui::EndCombo();
         }
@@ -461,19 +493,28 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                         "%.2f");
                     visionConfig.deadzone = std::clamp(visionConfig.deadzone, 0.0f, 0.30f);
                     visionConfig.smoothing = std::clamp(visionConfig.smoothing, 0.0f, 0.95f);
+
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::Checkbox("Keyboard Throttle", &visionKeyboardThrottle_);
+                    ImGui::Checkbox("Lock Pitch to Keyboard", &visionLockPitchToKeyboard_);
                     ImGui::Spacing();
                 }
             }
 
             if (ImGui::CollapsingHeader("CONTROL STATE", ImGuiTreeNodeFlags_DefaultOpen)) {
-                DrawBidirectionalMeter(visionActive ? "Pitch (UDP)" : "Pitch (W/S)", controlState.pitch);
+                const bool pitchFromKeyboard = !visionActive || visionLockPitchToKeyboard_;
+                const bool throttleFromKeyboard = !visionActive || visionKeyboardThrottle_;
+                DrawBidirectionalMeter(
+                    pitchFromKeyboard ? "Pitch (W/S)" : "Pitch (UDP)",
+                    controlState.pitch);
                 ImGui::Spacing();
                 DrawBidirectionalMeter(visionActive ? "Roll (UDP)" : "Roll (A/D)", controlState.roll);
                 ImGui::Spacing();
                 DrawBidirectionalMeter(visionActive ? "Yaw (UDP)" : "Yaw (Q/E)", controlState.yaw);
                 ImGui::Spacing();
                 DrawUnidirectionalMeter(
-                    visionActive ? "Throttle (UDP)" : "Throttle (Up/Dn, Shift/Ctrl)",
+                    throttleFromKeyboard ? "Throttle (Up/Dn, Shift/Ctrl)" : "Throttle (UDP)",
                     controlState.throttle,
                     kColU32Green);
                 ImGui::Spacing();
@@ -530,6 +571,10 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
 
             if (ImGui::CollapsingHeader("PHYSICS TUNING")) {
                 DrawKeyValueRow("Physics Mode", "Kinematic");
+                DrawKeyValueRow(
+                    "Control Mode",
+                    ControlModeToString(controlMode),
+                    kColorBlue);
                 ImGui::Spacing();
 
                 bool changed = false;
@@ -596,6 +641,27 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                     0.00f,
                     3.00f,
                     "%.2f");
+                changed |= DrawTuningSlider(
+                    "Max Pitch Angle",
+                    "##MaxPitchAngle",
+                    &aircraftConfig.maxPitchAngleDeg,
+                    10.0f,
+                    65.0f,
+                    "%.1f deg");
+                changed |= DrawTuningSlider(
+                    "Max Roll Angle",
+                    "##MaxRollAngle",
+                    &aircraftConfig.maxRollAngleDeg,
+                    15.0f,
+                    80.0f,
+                    "%.1f deg");
+                changed |= DrawTuningSlider(
+                    "Attitude Stiffness",
+                    "##AttitudeStiffness",
+                    &aircraftConfig.attitudeStiffness,
+                    1.5f,
+                    12.0f,
+                    "%.1f");
 
                 if (changed) {
                     EnforceAircraftConfigInvariants(aircraftConfig);
@@ -614,6 +680,7 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                     paused_ ? "PAUSED" : "RUNNING",
                     paused_ ? kColorAmber : kColorGreen);
                 DrawKeyValueRow("Input Source", InputSourceToString(inputSource_));
+                DrawKeyValueRow("Control Mode", ControlModeToString(controlMode));
 
                 const ViewportBounds vp = GetViewportBounds(screenWidth, screenHeight);
                 char vpBuf[32];
@@ -649,6 +716,14 @@ bool GcsLayout::IsSidebarOpen() const noexcept {
 
 bool GcsLayout::IsHudVisible() const noexcept {
     return hudVisible_;
+}
+
+bool GcsLayout::IsVisionKeyboardThrottleEnabled() const noexcept {
+    return visionKeyboardThrottle_;
+}
+
+bool GcsLayout::IsVisionPitchLockedToKeyboard() const noexcept {
+    return visionLockPitchToKeyboard_;
 }
 
 InputSource GcsLayout::GetInputSource() const noexcept {

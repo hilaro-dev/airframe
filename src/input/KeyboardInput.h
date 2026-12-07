@@ -10,6 +10,14 @@ struct KeyboardInputConfig {
     float throttleRate = 0.45f;
 };
 
+struct KeyboardWriteMask {
+    bool pitch = true;
+    bool roll = true;
+    bool yaw = true;
+    bool throttle = true;
+    bool cameraMode = true;
+};
+
 class KeyboardInput {
 public:
     explicit KeyboardInput(KeyboardInputConfig config = {}) noexcept;
@@ -17,7 +25,8 @@ public:
     void Update(ControlState& state,
                 float dt,
                 bool acceptInput = true,
-                bool freezeFlightControls = false) noexcept;
+                bool freezeFlightControls = false,
+                KeyboardWriteMask mask = {}) noexcept;
     void Reset() noexcept;
 
 private:

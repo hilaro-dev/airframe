@@ -1,4 +1,4 @@
-"""One-handed webcam UAV flight controller using MediaPipe Hands over localhost UDP."""
+"""One-handed webcam UAV flight controller (Toy Plane Mode) over localhost UDP."""
 
 from __future__ import annotations
 
@@ -21,17 +21,16 @@ class ControllerConfig:
     port: int = 5005
     camera_index: int = 0
     roll_max_deg: float = 45.0
-    pitch_max_deg: float = 40.0
-    throttle_top_y: float = 0.20
-    throttle_bottom_y: float = 0.82
+    pitch_half_span_y: float = 0.25
+    default_throttle: float = 0.5
     ema_alpha: float = 0.35
 
 
 @dataclass
 class CalibrationState:
     calibrated: bool = False
-    neutral_pitch_deg: float = 0.0
     neutral_roll_deg: float = 0.0
+    neutral_pitch_y: float = 0.50
 
 
 @dataclass
@@ -39,52 +38,47 @@ class ControlSample:
     pitch: float = 0.0
     roll: float = 0.0
     yaw: float = 0.0
-    throttle: float = 0.0
-    raw_pitch_deg: float = 0.0
+    throttle: float = 0.5
     raw_roll_deg: float = 0.0
+    palm_y: float = 0.50
     hand_detected: bool = False
 
 
-def compute_palm_orientation_deg(world_landmarks: Sequence[Any]) -> tuple[float, float]:
-    """Return (pitch_deg, roll_deg) from MediaPipe 3D world landmarks.
+def compute_knuckle_roll_deg(
+    image_landmarks: Sequence[Any],
+    aspect_ratio: float = 1.0,
+) -> float:
+    """Return 2D knuckle roll angle in degrees from #5 (Index MCP) to #17 (Pinky MCP).
 
-    MediaPipe world coordinates have +X right, +Y down, and +Z away from camera.
-    Roll is computed across the knuckles (#5 Index MCP -> #17 Pinky MCP).
-    Pitch is computed along the palm centerline (#0 Wrist -> #9 Middle MCP).
+    Image coordinates have +X right and +Y down. Multiplying dx by aspect_ratio (W/H)
+    keeps angles isotropic on widescreen webcams. The knuckle vector is oriented
+    left-to-right so left and right hands share identical bank sign without +/-180 wrap.
     """
-    if len(world_landmarks) < 18:
+    if len(image_landmarks) < 18:
         raise ValueError("Expected 21 MediaPipe hand landmarks")
 
-    wrist = world_landmarks[0]
-    index_mcp = world_landmarks[5]
-    middle_mcp = world_landmarks[9]
-    pinky_mcp = world_landmarks[17]
+    index_mcp = image_landmarks[5]
+    pinky_mcp = image_landmarks[17]
 
-    # Roll vector across knuckles: orient left-to-right so left and right hands share sign.
-    kx = float(pinky_mcp.x) - float(index_mcp.x)
-    ky = float(pinky_mcp.y) - float(index_mcp.y)
-    kz = float(pinky_mcp.z) - float(index_mcp.z)
-    if kx < 0.0:
-        kx, ky, kz = -kx, -ky, -kz
+    dx = (float(pinky_mcp.x) - float(index_mcp.x)) * max(aspect_ratio, 1e-4)
+    dy = float(pinky_mcp.y) - float(index_mcp.y)
+    if dx < 0.0:
+        dx, dy = -dx, -dy
 
-    roll_horiz = max(math.hypot(kx, kz), 1e-6)
-    roll_deg = math.degrees(math.atan2(ky, roll_horiz))
-
-    # Pitch vector from wrist to middle MCP: +Y is down, so upward tilt is -py.
-    px = float(middle_mcp.x) - float(wrist.x)
-    py = float(middle_mcp.y) - float(wrist.y)
-    pz = float(middle_mcp.z) - float(wrist.z)
-    pitch_horiz = max(math.hypot(px, pz), 1e-6)
-    pitch_deg = math.degrees(math.atan2(-py, pitch_horiz))
-
-    return pitch_deg, roll_deg
+    return math.degrees(math.atan2(dy, max(dx, 1e-6)))
 
 
-def map_wrist_throttle(wrist_y: float, top_y: float, bottom_y: float) -> float:
-    """Map normalized 2D wrist Y (0=top, 1=bottom) linearly into [0.0, 1.0]."""
-    span = max(bottom_y - top_y, 1e-6)
-    normalized = (bottom_y - float(wrist_y)) / span
-    return clamp(normalized, 0.0, 1.0)
+def compute_palm_center_y(image_landmarks: Sequence[Any]) -> float:
+    """Return normalized 2D vertical palm center (midpoint of Wrist #0 and Middle MCP #9)."""
+    if len(image_landmarks) < 10:
+        raise ValueError("Expected at least 10 MediaPipe hand landmarks")
+    return 0.5 * (float(image_landmarks[0].y) + float(image_landmarks[9].y))
+
+
+def map_height_to_pitch(palm_y: float, neutral_y: float, half_span_y: float) -> float:
+    """Map palm vertical screen height relative to neutral_y into [-1.0, 1.0]."""
+    span = max(half_span_y, 1e-4)
+    return clamp((float(neutral_y) - float(palm_y)) / span, -1.0, 1.0)
 
 
 def format_udp_packet(pitch: float, roll: float, yaw: float, throttle: float) -> bytes:
@@ -97,67 +91,63 @@ def format_udp_packet(pitch: float, roll: float, yaw: float, throttle: float) ->
 
 
 class HandControlProcessor:
-    """Converts 3D/2D hand landmarks into smoothed, calibrated UAV controls."""
+    """Converts flat-hand 2D knuckle roll and palm height into smoothed UAV controls."""
 
     def __init__(self, config: ControllerConfig | None = None) -> None:
         self.config = config if config is not None else ControllerConfig()
         self.calibration = CalibrationState()
-        self._last_raw_pitch_deg = 0.0
         self._last_raw_roll_deg = 0.0
+        self._last_palm_y = 0.50
         self._last_hand_detected = False
         self._has_smoothed = False
         self._pitch = 0.0
         self._roll = 0.0
-        self._throttle = 0.0
 
     def calibrate(self) -> bool:
-        """Capture current palm pitch and roll as neutral 0.0, 0.0 reference."""
+        """Capture current knuckle roll angle and palm vertical Y as neutral (0.0, 0.0)."""
         if not self._last_hand_detected:
             return False
-        self.calibration.neutral_pitch_deg = self._last_raw_pitch_deg
         self.calibration.neutral_roll_deg = self._last_raw_roll_deg
+        self.calibration.neutral_pitch_y = clamp(self._last_palm_y, 0.05, 0.95)
         self.calibration.calibrated = True
         return True
 
     def update_from_landmarks(
         self,
-        world_landmarks: Sequence[Any],
         image_landmarks: Sequence[Any],
+        aspect_ratio: float = 1.0,
     ) -> ControlSample:
-        raw_pitch_deg, raw_roll_deg = compute_palm_orientation_deg(world_landmarks)
-        self._last_raw_pitch_deg = raw_pitch_deg
+        raw_roll_deg = compute_knuckle_roll_deg(image_landmarks, aspect_ratio)
+        palm_y = compute_palm_center_y(image_landmarks)
+
         self._last_raw_roll_deg = raw_roll_deg
+        self._last_palm_y = palm_y
         self._last_hand_detected = True
 
-        rel_pitch_deg = raw_pitch_deg - self.calibration.neutral_pitch_deg
         rel_roll_deg = raw_roll_deg - self.calibration.neutral_roll_deg
-
-        target_pitch = clamp(rel_pitch_deg / max(self.config.pitch_max_deg, 1.0), -1.0, 1.0)
         target_roll = clamp(rel_roll_deg / max(self.config.roll_max_deg, 1.0), -1.0, 1.0)
-        target_throttle = map_wrist_throttle(
-            float(image_landmarks[0].y),
-            self.config.throttle_top_y,
-            self.config.throttle_bottom_y,
+        target_pitch = map_height_to_pitch(
+            palm_y,
+            self.calibration.neutral_pitch_y,
+            self.config.pitch_half_span_y,
         )
 
         alpha = clamp(self.config.ema_alpha, 0.01, 1.0)
         if not self._has_smoothed:
             self._pitch = target_pitch
             self._roll = target_roll
-            self._throttle = target_throttle
             self._has_smoothed = True
         else:
             self._pitch += (target_pitch - self._pitch) * alpha
             self._roll += (target_roll - self._roll) * alpha
-            self._throttle += (target_throttle - self._throttle) * alpha
 
         return ControlSample(
             pitch=clamp(self._pitch, -1.0, 1.0),
             roll=clamp(self._roll, -1.0, 1.0),
             yaw=0.0,
-            throttle=clamp(self._throttle, 0.0, 1.0),
-            raw_pitch_deg=raw_pitch_deg,
+            throttle=clamp(self.config.default_throttle, 0.0, 1.0),
             raw_roll_deg=raw_roll_deg,
+            palm_y=palm_y,
             hand_detected=True,
         )
 
@@ -174,9 +164,9 @@ class HandControlProcessor:
             pitch=self._pitch,
             roll=self._roll,
             yaw=0.0,
-            throttle=self._throttle,
-            raw_pitch_deg=self._last_raw_pitch_deg,
+            throttle=clamp(self.config.default_throttle, 0.0, 1.0),
             raw_roll_deg=self._last_raw_roll_deg,
+            palm_y=self._last_palm_y,
             hand_detected=False,
         )
 
@@ -259,6 +249,24 @@ def _draw_horizontal_meter(
     cv2.rectangle(frame, (x, y), (x + width, y + height), border_color, 1)
 
 
+def _draw_dashed_horizontal_line(
+    cv2: Any,
+    frame: Any,
+    x_start: int,
+    x_end: int,
+    y: int,
+    color: tuple[int, int, int],
+    dash_len: int = 12,
+    gap_len: int = 8,
+) -> None:
+    x = x_start
+    step = dash_len + gap_len
+    while x < x_end:
+        seg_end = min(x + dash_len, x_end)
+        cv2.line(frame, (x, y), (seg_end, y), color, 1, cv2.LINE_AA)
+        x += step
+
+
 def draw_debug_overlay(
     cv2: Any,
     mp_hands: Any,
@@ -285,39 +293,50 @@ def draw_debug_overlay(
     top_h = 36
     bottom_h = 72
 
-    # 1. Right-side active throttle zone guide & vertical bar
-    zone_top = int(clamp(config.throttle_top_y, 0.05, 0.90) * h)
-    zone_bot = int(clamp(config.throttle_bottom_y, 0.10, 0.95) * h)
-    zone_top = max(top_h + 10, zone_top)
-    zone_bot = min(h - bottom_h - 10, max(zone_top + 24, zone_bot))
-    bar_w = 14
-    bar_x = w - 34
+    # 1. Calibrated horizontal neutral pitch reference line & +/-1.0 envelope ticks
+    neutral_y_px = int(round(clamp(calibration.neutral_pitch_y, 0.05, 0.95) * (h - 1)))
+    neutral_y_px = max(top_h + 14, min(h - bottom_h - 14, neutral_y_px))
+    ref_color = col_green if calibration.calibrated else col_amber
 
-    cv2.rectangle(frame, (bar_x, zone_top), (bar_x + bar_w, zone_bot), col_bg_dark, -1)
-    fill_h = int(round(clamp(sample.throttle, 0.0, 1.0) * (zone_bot - zone_top - 2)))
-    if fill_h > 0:
-        cv2.rectangle(
-            frame,
-            (bar_x + 1, zone_bot - 1 - fill_h),
-            (bar_x + bar_w - 1, zone_bot - 1),
-            col_green,
-            -1,
-        )
-    cv2.rectangle(frame, (bar_x, zone_top), (bar_x + bar_w, zone_bot), col_border, 1)
-    cv2.line(frame, (bar_x - 8, zone_top), (bar_x, zone_top), col_muted, 1)
-    cv2.line(frame, (bar_x - 8, zone_bot), (bar_x, zone_bot), col_muted, 1)
+    _draw_dashed_horizontal_line(cv2, frame, 12, w - 12, neutral_y_px, ref_color)
     cv2.putText(
         frame,
-        "THR",
-        (bar_x - 6, zone_top - 6),
+        "NEUTRAL PITCH",
+        (14, max(top_h + 14, neutral_y_px - 6)),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.38,
+        ref_color,
+        1,
+        cv2.LINE_AA,
+    )
+
+    span_px = int(round(config.pitch_half_span_y * h))
+    top_limit_px = max(top_h + 8, neutral_y_px - span_px)
+    bot_limit_px = min(h - bottom_h - 8, neutral_y_px + span_px)
+    cv2.line(frame, (w - 28, top_limit_px), (w - 12, top_limit_px), col_muted, 1)
+    cv2.line(frame, (w - 28, bot_limit_px), (w - 12, bot_limit_px), col_muted, 1)
+    cv2.putText(
+        frame,
+        "+1",
+        (w - 48, top_limit_px + 4),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.36,
+        col_muted,
+        1,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        frame,
+        "-1",
+        (w - 48, bot_limit_px + 4),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.36,
         col_muted,
         1,
         cv2.LINE_AA,
     )
 
-    # 2. Hand landmarks & primary pitch/roll vectors
+    # 2. Hand landmarks, knuckle roll axis, and height pitch deflection line
     if image_landmarks is not None and len(image_landmarks) >= 21:
         points = [
             (
@@ -329,16 +348,18 @@ def draw_debug_overlay(
         for start_idx, end_idx in mp_hands.HAND_CONNECTIONS:
             cv2.line(frame, points[start_idx], points[end_idx], col_skeleton, 1, cv2.LINE_AA)
 
-        # Highlight pitch centerline (#0 -> #9) and roll knuckle axis (#5 -> #17)
-        cv2.line(frame, points[0], points[9], col_blue, 2, cv2.LINE_AA)
+        # Knuckle roll axis (#5 -> #17)
         cv2.line(frame, points[5], points[17], col_green, 2, cv2.LINE_AA)
+
+        # Palm center (#0 & #9 midpoint) and vertical offset from neutral pitch line
+        palm_cx = (points[0][0] + points[9][0]) // 2
+        palm_cy = max(top_h + 4, min(h - bottom_h - 4, (points[0][1] + points[9][1]) // 2))
+        cv2.line(frame, (palm_cx, neutral_y_px), (palm_cx, palm_cy), col_blue, 2, cv2.LINE_AA)
+        cv2.line(frame, (palm_cx - 6, palm_cy), (palm_cx + 6, palm_cy), col_text, 1)
+        cv2.circle(frame, (palm_cx, palm_cy), 3, col_blue, -1, cv2.LINE_AA)
 
         for pt in points:
             cv2.circle(frame, pt, 2, col_text, -1, cv2.LINE_AA)
-
-        # Wrist Y throttle marker aligned horizontally with throttle bar
-        wrist_y = int(clamp(points[0][1], zone_top, zone_bot))
-        cv2.line(frame, (bar_x - 10, wrist_y), (bar_x - 2, wrist_y), col_text, 2)
 
     # 3. Top matte status bar
     cv2.rectangle(frame, (0, 0), (w, top_h), col_bg_dark, -1)
@@ -346,34 +367,21 @@ def draw_debug_overlay(
 
     cv2.putText(
         frame,
-        "AIRFRAME VISION",
+        "MODE: TOY PLANE",
         (12, 23),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.50,
+        0.48,
         col_text,
         1,
         cv2.LINE_AA,
     )
 
-    track_text = "HAND LOCKED" if sample.hand_detected else "NO HAND (TX PAUSED)"
-    track_col = col_green if sample.hand_detected else col_amber
-    cv2.putText(
-        frame,
-        track_text,
-        (170, 23),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.44,
-        track_col,
-        1,
-        cv2.LINE_AA,
-    )
-
-    cal_text = "CALIBRATED" if calibration.calibrated else "UNCALIBRATED"
+    cal_text = "CALIBRATED" if calibration.calibrated else "PRESS C TO CALIBRATE"
     cal_col = col_green if calibration.calibrated else col_amber
     cv2.putText(
         frame,
         cal_text,
-        (355, 23),
+        (178, 23),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.44,
         cal_col,
@@ -381,11 +389,12 @@ def draw_debug_overlay(
         cv2.LINE_AA,
     )
 
-    right_info = f"UDP {config.host}:{config.port} | {fps:4.1f} FPS"
+    right_info = f"UDP :{config.port} | {fps:4.1f} FPS"
+    (info_w, _), _ = cv2.getTextSize(right_info, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
     cv2.putText(
         frame,
         right_info,
-        (max(460, w - 225), 23),
+        (max(370, w - info_w - 12), 23),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.42,
         col_muted,
@@ -398,7 +407,7 @@ def draw_debug_overlay(
     cv2.rectangle(frame, (0, top_y), (w, h), col_bg_dark, -1)
     cv2.line(frame, (0, top_y), (w, top_y), col_border, 1)
 
-    meter_w = max(110, min(170, (w - 230) // 2))
+    meter_w = max(110, min(165, (w - 250) // 2))
     _draw_horizontal_meter(
         cv2,
         frame,
@@ -430,14 +439,27 @@ def draw_debug_overlay(
         col_muted,
     )
 
-    thr_x = 46 + meter_w * 2
+    status_x = 44 + meter_w * 2
+    track_text = "HAND LOCKED" if sample.hand_detected else "NO HAND (TX PAUSED)"
+    track_col = col_green if sample.hand_detected else col_amber
+    cv2.putText(
+        frame,
+        track_text,
+        (status_x, top_y + 20),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.42,
+        track_col,
+        1,
+        cv2.LINE_AA,
+    )
+
     thr_pct = int(round(sample.throttle * 100.0))
     cv2.putText(
         frame,
-        f"THROTTLE: {thr_pct:3d}%  YAW: {sample.yaw:+.2f}",
-        (thr_x, top_y + 33),
+        f"THR: {thr_pct:3d}%  YAW: {sample.yaw:+.2f}",
+        (status_x, top_y + 40),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.44,
+        0.42,
         col_text,
         1,
         cv2.LINE_AA,
@@ -457,7 +479,7 @@ def draw_debug_overlay(
 
 def parse_args(argv: Sequence[str] | None = None) -> ControllerConfig:
     parser = argparse.ArgumentParser(
-        description="Stream one-handed MediaPipe palm orientation over localhost UDP."
+        description="Stream Toy Plane Mode flat-hand UAV controls over localhost UDP."
     )
     parser.add_argument("--host", default="127.0.0.1", help="Target UDP host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=5005, help="Target UDP port (default: 5005)")
@@ -468,11 +490,18 @@ def parse_args(argv: Sequence[str] | None = None) -> ControllerConfig:
         default=0.35,
         help="Exponential smoothing factor in (0, 1] (default: 0.35)",
     )
+    parser.add_argument(
+        "--throttle",
+        type=float,
+        default=0.5,
+        help="Fixed default throttle sent in UDP packets [0..1] (default: 0.5)",
+    )
     args = parser.parse_args(argv)
     return ControllerConfig(
         host=args.host,
         port=args.port,
         camera_index=args.camera,
+        default_throttle=clamp(args.throttle, 0.0, 1.0),
         ema_alpha=clamp(args.alpha, 0.01, 1.0),
     )
 
@@ -496,7 +525,7 @@ def run_controller(config: ControllerConfig) -> int:
         min_tracking_confidence=0.6,
     )
 
-    window_name = "Airframe Vision Controller"
+    window_name = "Airframe Vision Controller - Toy Plane Mode"
     prev_time = time.perf_counter()
     fps = 0.0
 
@@ -509,16 +538,18 @@ def run_controller(config: ControllerConfig) -> int:
                 continue
 
             frame = cv2.flip(raw_frame, 1)
+            h, w = frame.shape[:2]
+            aspect_ratio = float(w) / max(float(h), 1.0)
+
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             rgb_frame.flags.writeable = False
             results = hands.process(rgb_frame)
             rgb_frame.flags.writeable = True
 
             image_landmarks = None
-            if results.multi_hand_world_landmarks and results.multi_hand_landmarks:
-                world_landmarks = results.multi_hand_world_landmarks[0].landmark
+            if results.multi_hand_landmarks:
                 image_landmarks = results.multi_hand_landmarks[0].landmark
-                sample = processor.update_from_landmarks(world_landmarks, image_landmarks)
+                sample = processor.update_from_landmarks(image_landmarks, aspect_ratio)
                 sender.send(sample)
             else:
                 sample = processor.update_no_hand()

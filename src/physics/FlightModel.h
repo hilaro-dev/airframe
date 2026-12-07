@@ -30,7 +30,8 @@ class FlightModel {
 public:
     explicit FlightModel(
         AircraftConfig config = {},
-        FlightPhysicsMode mode = FlightPhysicsMode::SimplifiedKinematic) noexcept;
+        FlightPhysicsMode mode = FlightPhysicsMode::SimplifiedKinematic,
+        ControlMode controlMode = ControlMode::Rate) noexcept;
 
     void Reset() noexcept;
     void Update(const ControlState& control, float dt) noexcept;
@@ -42,12 +43,16 @@ public:
     FlightPhysicsMode GetMode() const noexcept;
     void SetMode(FlightPhysicsMode mode) noexcept;
 
+    ControlMode GetControlMode() const noexcept;
+    void SetControlMode(ControlMode mode) noexcept;
+
 private:
     void UpdateSimplifiedKinematic(const ControlState& control, float dt) noexcept;
     void RefreshDerivedTelemetry() noexcept;
 
     AircraftConfig config_;
     FlightPhysicsMode mode_;
+    ControlMode controlMode_;
     FlightState state_;
 };
 

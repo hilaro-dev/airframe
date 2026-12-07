@@ -22,7 +22,7 @@ constexpr Color kViewportBgColor{24, 26, 31, 255};  // #181A1F
 int main() {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     InitWindow(1280, 720, "Airframe GCS");
-    SetWindowMinSize(900, 540);
+    SetWindowMinSize(1020, 540);
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
 
@@ -52,6 +52,7 @@ int main() {
     int viewportWidth = 0;
     int viewportHeight = 0;
     airframe::InputSource previousInputSource = gcsLayout.GetInputSource();
+    bool previousVisionKbThrottle = gcsLayout.IsVisionKeyboardThrottleEnabled();
 
     while (!WindowShouldClose()) {
         const float rawDt = GetFrameTime();
@@ -60,27 +61,50 @@ int main() {
         const int screenHeight = GetScreenHeight();
 
         const airframe::InputSource activeInputSource = gcsLayout.GetInputSource();
+        const bool visionActive = (activeInputSource == airframe::InputSource::VisionUdp);
+        const bool visionKbThrottle = gcsLayout.IsVisionKeyboardThrottleEnabled();
+        const bool visionLockPitch = gcsLayout.IsVisionPitchLockedToKeyboard();
+
         if (activeInputSource != previousInputSource) {
-            if (activeInputSource == airframe::InputSource::VisionUdp) {
+            if (visionActive && !visionKbThrottle) {
                 visionUdpInput.SyncThrottle(controlState.throttle);
             }
             previousInputSource = activeInputSource;
         }
+        if (visionActive && previousVisionKbThrottle && !visionKbThrottle) {
+            visionUdpInput.SyncThrottle(controlState.throttle);
+        }
+        previousVisionKbThrottle = visionKbThrottle;
 
-        const bool visionActive = (activeInputSource == airframe::InputSource::VisionUdp);
+        airframe::KeyboardWriteMask kbMask{};
+        airframe::VisionWriteMask visionMask{};
+        if (visionActive) {
+            kbMask.pitch = visionLockPitch;
+            kbMask.roll = false;
+            kbMask.yaw = false;
+            kbMask.throttle = visionKbThrottle;
+            kbMask.cameraMode = true;
 
-        // Decoupled pipeline: InputBackend -> ControlState -> FlightModel -> WorldRenderer
+            visionMask.pitch = !visionLockPitch;
+            visionMask.roll = true;
+            visionMask.yaw = true;
+            visionMask.throttle = !visionKbThrottle;
+        }
+
+        // Decoupled pipeline: InputBackend(s) -> ControlState -> FlightModel -> WorldRenderer
         keyboardInput.Update(
             controlState,
             dt,
             !gcsLayout.WantsKeyboardInput(),
-            gcsLayout.IsPaused() || visionActive);
+            gcsLayout.IsPaused(),
+            kbMask);
 
         visionUdpInput.Update(
             controlState,
             dt,
             visionActive,
-            gcsLayout.IsPaused());
+            gcsLayout.IsPaused(),
+            visionMask);
 
         if (!gcsLayout.IsPaused()) {
             flightModel.Update(controlState, dt);
@@ -136,15 +160,18 @@ int main() {
         if (gcsLayout.IsHudVisible()) {
             flightHud.Draw(viewport, flightModel.GetState(), controlState);
         }
+        airframe::ControlMode controlMode = flightModel.GetControlMode();
         const airframe::GcsLayoutActions actions = gcsLayout.Draw(
             controlState,
             flightModel.GetState(),
             flightModel.GetMutableConfig(),
+            controlMode,
             visionUdpInput.GetMutableConfig(),
             visionUdpInput.GetTelemetry(),
             screenWidth,
             screenHeight,
             GetFPS());
+        flightModel.SetControlMode(controlMode);
         rlImGuiEnd();
 
         EndDrawing();

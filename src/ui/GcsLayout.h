@@ -45,6 +45,7 @@ public:
     GcsLayoutActions Draw(ControlState& controlState,
                           const FlightState& flightState,
                           AircraftConfig& aircraftConfig,
+                          ControlMode& controlMode,
                           VisionUdpConfig& visionConfig,
                           const VisionUdpTelemetry& visionTelemetry,
                           int screenWidth,
@@ -56,6 +57,8 @@ public:
     void SetPaused(bool paused) noexcept;
     bool IsSidebarOpen() const noexcept;
     bool IsHudVisible() const noexcept;
+    bool IsVisionKeyboardThrottleEnabled() const noexcept;
+    bool IsVisionPitchLockedToKeyboard() const noexcept;
     InputSource GetInputSource() const noexcept;
 
 private:
@@ -64,6 +67,8 @@ private:
     bool paused_ = false;
     bool sidebarOpen_ = true;
     bool hudVisible_ = true;
+    bool visionKeyboardThrottle_ = true;
+    bool visionLockPitchToKeyboard_ = false;
     InputSource inputSource_ = InputSource::Keyboard;
 };
 

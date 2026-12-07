@@ -46,6 +46,13 @@ struct VisionUdpTelemetry {
     std::uint16_t port = 5005;
 };
 
+struct VisionWriteMask {
+    bool pitch = true;
+    bool roll = true;
+    bool yaw = true;
+    bool throttle = true;
+};
+
 class VisionUdpInput {
 public:
     explicit VisionUdpInput(VisionUdpConfig config = {});
@@ -60,7 +67,8 @@ public:
     void Update(ControlState& state,
                 float dt,
                 bool writeToControlState = true,
-                bool freezeFlightControls = false) noexcept;
+                bool freezeFlightControls = false,
+                VisionWriteMask mask = {}) noexcept;
 
     void SyncThrottle(float throttle) noexcept;
     void Reset() noexcept;

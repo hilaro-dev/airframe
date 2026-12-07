@@ -225,7 +225,8 @@ void VisionUdpInput::Shutdown() noexcept {
 void VisionUdpInput::Update(ControlState& state,
                             float dt,
                             bool writeToControlState,
-                            bool freezeFlightControls) noexcept {
+                            bool freezeFlightControls,
+                            VisionWriteMask mask) noexcept {
     const float safeDt = std::max(0.0f, dt);
     clockSeconds_ += static_cast<double>(safeDt);
 
@@ -340,10 +341,18 @@ void VisionUdpInput::Update(ControlState& state,
     }
 
     if (writeToControlState && !freezeFlightControls) {
-        state.pitch = filteredPitch_;
-        state.roll = filteredRoll_;
-        state.yaw = filteredYaw_;
-        state.throttle = filteredThrottle_;
+        if (mask.pitch) {
+            state.pitch = filteredPitch_;
+        }
+        if (mask.roll) {
+            state.roll = filteredRoll_;
+        }
+        if (mask.yaw) {
+            state.yaw = filteredYaw_;
+        }
+        if (mask.throttle) {
+            state.throttle = filteredThrottle_;
+        }
         state.Clamp();
     }
 }
