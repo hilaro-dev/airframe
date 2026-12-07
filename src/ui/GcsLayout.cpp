@@ -255,6 +255,8 @@ ViewportBounds GcsLayout::GetViewportBounds(int screenWidth, int screenHeight) c
 GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                                  const FlightState& flightState,
                                  AircraftConfig& aircraftConfig,
+                                 VisionUdpConfig& visionConfig,
+                                 const VisionUdpTelemetry& visionTelemetry,
                                  int screenWidth,
                                  int screenHeight,
                                  int fps) {
@@ -317,9 +319,16 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                 ImGui::SetItemDefaultFocus();
             }
 
+            const bool isVisionUdp = (inputSource_ == InputSource::VisionUdp);
+            if (ImGui::Selectable("Vision UDP", isVisionUdp)) {
+                inputSource_ = InputSource::VisionUdp;
+            }
+            if (isVisionUdp) {
+                ImGui::SetItemDefaultFocus();
+            }
+
             ImGui::BeginDisabled(true);
             ImGui::Selectable("Arduino Serial (Soon)", false);
-            ImGui::Selectable("Vision UDP (Soon)", false);
             ImGui::EndDisabled();
 
             ImGui::EndCombo();
@@ -410,15 +419,61 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
             }
             ImGui::Separator();
 
+            const bool visionActive = (inputSource_ == InputSource::VisionUdp);
+            if (visionActive) {
+                if (ImGui::CollapsingHeader("VISION UDP", ImGuiTreeNodeFlags_DefaultOpen)) {
+                    const ImVec4 statusColor =
+                        (visionTelemetry.status == VisionLinkStatus::Connected)
+                            ? kColorGreen
+                            : kColorAmber;
+                    DrawKeyValueRow(
+                        "Link Status",
+                        VisionLinkStatusToString(visionTelemetry.status),
+                        statusColor);
+
+                    char endpointBuf[64];
+                    std::snprintf(
+                        endpointBuf,
+                        sizeof(endpointBuf),
+                        "%s:%u",
+                        visionConfig.bindAddress.c_str(),
+                        static_cast<unsigned>(visionTelemetry.port));
+                    DrawKeyValueRow("Endpoint", endpointBuf);
+
+                    char rateBuf[24];
+                    std::snprintf(rateBuf, sizeof(rateBuf), "%.1f Hz", visionTelemetry.packetRateHz);
+                    DrawKeyValueRow("Packet Rate", rateBuf);
+
+                    ImGui::Spacing();
+                    DrawTuningSlider(
+                        "Deadzone",
+                        "##VisionDeadzone",
+                        &visionConfig.deadzone,
+                        0.00f,
+                        0.30f,
+                        "%.2f");
+                    DrawTuningSlider(
+                        "Smoothing",
+                        "##VisionSmoothing",
+                        &visionConfig.smoothing,
+                        0.00f,
+                        0.95f,
+                        "%.2f");
+                    visionConfig.deadzone = std::clamp(visionConfig.deadzone, 0.0f, 0.30f);
+                    visionConfig.smoothing = std::clamp(visionConfig.smoothing, 0.0f, 0.95f);
+                    ImGui::Spacing();
+                }
+            }
+
             if (ImGui::CollapsingHeader("CONTROL STATE", ImGuiTreeNodeFlags_DefaultOpen)) {
-                DrawBidirectionalMeter("Pitch (W/S)", controlState.pitch);
+                DrawBidirectionalMeter(visionActive ? "Pitch (UDP)" : "Pitch (W/S)", controlState.pitch);
                 ImGui::Spacing();
-                DrawBidirectionalMeter("Roll (A/D)", controlState.roll);
+                DrawBidirectionalMeter(visionActive ? "Roll (UDP)" : "Roll (A/D)", controlState.roll);
                 ImGui::Spacing();
-                DrawBidirectionalMeter("Yaw (Q/E)", controlState.yaw);
+                DrawBidirectionalMeter(visionActive ? "Yaw (UDP)" : "Yaw (Q/E)", controlState.yaw);
                 ImGui::Spacing();
                 DrawUnidirectionalMeter(
-                    "Throttle (Up/Dn, Shift/Ctrl)",
+                    visionActive ? "Throttle (UDP)" : "Throttle (Up/Dn, Shift/Ctrl)",
                     controlState.throttle,
                     kColU32Green);
                 ImGui::Spacing();

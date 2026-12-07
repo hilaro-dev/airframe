@@ -1,5 +1,6 @@
 #include "core/ControlState.h"
 #include "input/KeyboardInput.h"
+#include "input/VisionUdpInput.h"
 #include "physics/AircraftConfig.h"
 #include "physics/FlightModel.h"
 #include "ui/FlightHud.h"
@@ -29,6 +30,7 @@ int main() {
 
     airframe::ControlState controlState{};
     airframe::KeyboardInput keyboardInput{};
+    airframe::VisionUdpInput visionUdpInput{};
     airframe::FlightModel flightModel{
         airframe::AircraftConfig{},
         airframe::FlightPhysicsMode::SimplifiedKinematic
@@ -39,6 +41,7 @@ int main() {
     airframe::GcsLayout gcsLayout{};
 
     gcsLayout.ApplyStyle();
+    visionUdpInput.Initialize();
     worldRenderer.Initialize();
     cameraController.Reset(
         flightModel.GetState(),
@@ -48,6 +51,7 @@ int main() {
     RenderTexture2D viewportTarget{};
     int viewportWidth = 0;
     int viewportHeight = 0;
+    airframe::InputSource previousInputSource = gcsLayout.GetInputSource();
 
     while (!WindowShouldClose()) {
         const float rawDt = GetFrameTime();
@@ -55,11 +59,27 @@ int main() {
         const int screenWidth = GetScreenWidth();
         const int screenHeight = GetScreenHeight();
 
-        // Decoupled pipeline: KeyboardInput -> ControlState -> FlightModel -> WorldRenderer
+        const airframe::InputSource activeInputSource = gcsLayout.GetInputSource();
+        if (activeInputSource != previousInputSource) {
+            if (activeInputSource == airframe::InputSource::VisionUdp) {
+                visionUdpInput.SyncThrottle(controlState.throttle);
+            }
+            previousInputSource = activeInputSource;
+        }
+
+        const bool visionActive = (activeInputSource == airframe::InputSource::VisionUdp);
+
+        // Decoupled pipeline: InputBackend -> ControlState -> FlightModel -> WorldRenderer
         keyboardInput.Update(
             controlState,
             dt,
             !gcsLayout.WantsKeyboardInput(),
+            gcsLayout.IsPaused() || visionActive);
+
+        visionUdpInput.Update(
+            controlState,
+            dt,
+            visionActive,
             gcsLayout.IsPaused());
 
         if (!gcsLayout.IsPaused()) {
@@ -120,6 +140,8 @@ int main() {
             controlState,
             flightModel.GetState(),
             flightModel.GetMutableConfig(),
+            visionUdpInput.GetMutableConfig(),
+            visionUdpInput.GetTelemetry(),
             screenWidth,
             screenHeight,
             GetFPS());
@@ -130,6 +152,7 @@ int main() {
         if (actions.resetRequested) {
             controlState.Reset();
             keyboardInput.Reset();
+            visionUdpInput.Reset();
             flightModel.Reset();
             cameraController.Reset(
                 flightModel.GetState(),
@@ -142,6 +165,7 @@ int main() {
         UnloadRenderTexture(viewportTarget);
     }
 
+    visionUdpInput.Shutdown();
     worldRenderer.Shutdown();
     rlImGuiShutdown();
     CloseWindow();

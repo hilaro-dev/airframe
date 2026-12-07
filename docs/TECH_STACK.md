@@ -11,6 +11,10 @@
 | Dear ImGui | `v1.92.7` (`ocornut/imgui` tag `v1.92.7`) | Immediate-mode desktop GCS UI (top bar, inspector sidebar, meters) |
 | rlImGui | `Raylib_5_5` (`raylib-extras/rlImGui` tag `Raylib_5_5`) | Raylib integration backend for Dear ImGui (compiled with `NO_FONT_AWESOME`) |
 | CMake | `>= 3.20` (verified on `4.4.0-rc2`) | Cross-platform build configuration and `FetchContent` dependency management |
+| Python | `3.9` - `3.12` (verified on `3.12.10`) | Runtime for external webcam hand-tracking UDP controller (`vision/`) |
+| OpenCV (`opencv-python`) | `4.11.0.86` | Webcam capture, frame mirroring, and matte debug HUD (`vision/hand_controller.py`) |
+| MediaPipe (`mediapipe`) | `0.10.21` | `mp.solutions.hands` 3D world landmark & 2D landmark inference (`max_num_hands=1`) |
+| NumPy (`numpy`) | `>=1.26.4,<2.0.0` | Numerical array backing required by OpenCV and MediaPipe `0.10.21` |
 
 ## Input Sources / External Integrations
 
@@ -18,7 +22,7 @@
 | --- | --- | --- |
 | Keyboard | Implemented (`src/input/KeyboardInput.*`) | Maps W/S, A/D, Q/E, Up/Down or Shift/Ctrl, and 1/2/3 into `ControlState` |
 | Arduino Serial | Planned (Later) | Reads physical controller hardware over serial into `ControlState` |
-| Python/OpenCV UDP | Planned (Later) | Receives vision/tracking control packets over UDP into `ControlState` |
+| Python/OpenCV UDP | Implemented (`vision/hand_controller.py` -> `src/input/VisionUdpInput.*`) | Streams UTF-8 `pitch,roll,yaw,throttle` over localhost UDP (`127.0.0.1:5005`) into non-blocking Winsock2/POSIX receiver |
 
 ## Build Setup
 
@@ -54,6 +58,8 @@ cmake --build build -j
 | --- | --- | --- |
 | `ControlState` (`src/core/ControlState.h`) | Normalized control input container (`pitch`, `roll`, `yaw`, `throttle`, `flaps`, `cameraMode`) | Implemented |
 | `KeyboardInput` (`src/input/KeyboardInput.h/.cpp`) | Smooth axis slew/return, potentiometer throttle, and camera mode key mapping into `ControlState` | Implemented |
+| `VisionUdpInput` (`src/input/VisionUdpInput.h/.cpp`) | Non-blocking Winsock2/POSIX localhost UDP receiver (`127.0.0.1:5005`), deadzone, exponential smoothing, and timeout failsafe into `ControlState` | Implemented |
+| `Vision Hand Controller` (`vision/hand_controller.py`) | MediaPipe Hands 3D palm orientation (pitch/roll), wrist-Y throttle, neutral calibration, EMA smoothing, and UTF-8 UDP sender | Implemented |
 | `AircraftConfig` (`src/physics/AircraftConfig.h`) | Dedicated aircraft tuning, geometry, and `FlightPhysicsMode` parameters decoupled from rendering | Implemented |
 | `FlightModel` (`src/physics/FlightModel.h/.cpp`) | Quaternion-based Simplified Kinematic flight physics (ground collision clamp, runway reset, telemetry) | Implemented |
 | `CameraController` (`src/world/CameraController.h/.cpp`) | 3-mode camera system (spring-damped Chase, Nose/HUD, tracking Tower) | Implemented |

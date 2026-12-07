@@ -63,6 +63,7 @@ target_link_libraries(rlimgui PUBLIC
 add_executable(airframe
     src/main.cpp
     src/input/KeyboardInput.cpp
+    src/input/VisionUdpInput.cpp
     src/physics/FlightModel.cpp
     src/ui/FlightHud.cpp
     src/ui/GcsLayout.cpp
@@ -75,6 +76,9 @@ target_include_directories(airframe PRIVATE
 target_link_libraries(airframe PRIVATE
     rlimgui
 )
+if(WIN32)
+    target_link_libraries(airframe PRIVATE ws2_32)
+endif()
 
 if(MSVC)
     target_compile_options(airframe PRIVATE /W4)

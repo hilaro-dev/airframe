@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/ControlState.h"
+#include "input/VisionUdpInput.h"
 #include "physics/AircraftConfig.h"
 #include "physics/FlightModel.h"
 
@@ -44,6 +45,8 @@ public:
     GcsLayoutActions Draw(ControlState& controlState,
                           const FlightState& flightState,
                           AircraftConfig& aircraftConfig,
+                          VisionUdpConfig& visionConfig,
+                          const VisionUdpTelemetry& visionTelemetry,
                           int screenWidth,
                           int screenHeight,
                           int fps);
