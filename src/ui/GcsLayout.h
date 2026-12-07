@@ -2,6 +2,8 @@
 
 #include "core/ControlState.h"
 #include "input/SerialInput.h"
+#include "input/VisionFrameReceiver.h"
+#include "input/VisionProcess.h"
 #include "input/VisionUdpInput.h"
 #include "physics/AircraftConfig.h"
 #include "physics/FlightModel.h"
@@ -39,6 +41,9 @@ struct GcsLayoutActions {
     bool resetRequested = false;
     bool serialConnectRequested = false;
     bool serialDisconnectRequested = false;
+    bool visionCalibrateRequested = false;
+    bool visionTogglePitchModeRequested = false;
+    bool visionRetryTrackerRequested = false;
 };
 
 class GcsLayout {
@@ -56,6 +61,8 @@ public:
                           ControlMode& controlMode,
                           VisionUdpConfig& visionConfig,
                           const VisionUdpTelemetry& visionTelemetry,
+                          const VisionFrameView& visionFrame,
+                          const VisionProcessTelemetry& visionProcess,
                           SerialInputConfig& serialConfig,
                           const SerialInputTelemetry& serialTelemetry,
                           int screenWidth,
@@ -67,6 +74,7 @@ public:
     void SetPaused(bool paused) noexcept;
     bool IsSidebarOpen() const noexcept;
     bool IsHudVisible() const noexcept;
+    bool IsCameraFeedVisible() const noexcept;
     bool IsDarkMode() const noexcept;
     bool IsVisionKeyboardThrottleEnabled() const noexcept;
     bool IsVisionPitchLockedToKeyboard() const noexcept;
@@ -79,6 +87,7 @@ private:
     bool paused_ = false;
     bool sidebarOpen_ = true;
     bool hudVisible_ = true;
+    bool cameraFeedVisible_ = false;
     bool darkMode_ = false;
     bool visionKeyboardThrottle_ = true;
     bool visionLockPitchToKeyboard_ = false;

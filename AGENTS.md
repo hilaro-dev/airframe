@@ -59,3 +59,11 @@ Strict project rules that MUST be followed on every future prompt in this reposi
   - `docs/DECISIONS.md`: Architectural choices.
   - `docs/OBSTACLES.md`: Bugs encountered and how they were fixed.
 - Update `docs/TECH_STACK.md` whenever a new library or major module is added.
+
+---
+
+## 4. Build & Verification Rule
+
+- After making any C++ or CMake changes, ALWAYS run the build command (`cmake --build build --config Release`, or `cmake -B build` first if `CMakeLists.txt` was modified) in the terminal before finishing your response.
+- If the build fails, fix the compiler or linker errors and rebuild until it exits cleanly with 0 errors.
+- Do not launch the GUI executable automatically; only verify compilation.

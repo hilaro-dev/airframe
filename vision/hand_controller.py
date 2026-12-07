@@ -21,6 +21,14 @@ HEIGHT_PITCH_HALF_SPAN_Y = 0.25
 DEFAULT_THROTTLE = 0.5
 DEFAULT_EMA_ALPHA = 0.35
 
+# Embedded preview stream & remote command constants
+PREVIEW_WIDTH = 320
+PREVIEW_HEIGHT = 180
+PREVIEW_JPEG_QUALITY = 70
+PREVIEW_MAX_BYTES = 60000
+DEFAULT_VIDEO_PORT = 5006
+DEFAULT_COMMAND_PORT = 5007
+
 
 class PitchMode(str, Enum):
     NOSE_TILT = "nose-tilt"
@@ -53,6 +61,8 @@ def apply_deadzone(value: float, deadzone: float) -> float:
 class ControllerConfig:
     host: str = "127.0.0.1"
     port: int = 5005
+    video_port: int = DEFAULT_VIDEO_PORT
+    command_port: int = DEFAULT_COMMAND_PORT
     camera_index: int = 0
     pitch_mode: PitchMode = PitchMode.NOSE_TILT
     nose_pitch_down_range: float = NOSE_PITCH_DOWN_RANGE
@@ -63,6 +73,8 @@ class ControllerConfig:
     pitch_half_span_y: float = HEIGHT_PITCH_HALF_SPAN_Y
     default_throttle: float = DEFAULT_THROTTLE
     ema_alpha: float = DEFAULT_EMA_ALPHA
+    no_window: bool = False
+    jpeg_quality: int = PREVIEW_JPEG_QUALITY
 
 
 @dataclass
@@ -320,6 +332,125 @@ class UdpControlSender:
 
     def close(self) -> None:
         self._socket.close()
+
+
+class UdpFrameSender:
+    """Encodes annotated preview frames as 320x180 JPEGs and streams over localhost UDP."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        width: int = PREVIEW_WIDTH,
+        height: int = PREVIEW_HEIGHT,
+        quality: int = PREVIEW_JPEG_QUALITY,
+        max_bytes: int = PREVIEW_MAX_BYTES,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.width = width
+        self.height = height
+        self.quality = quality
+        self.max_bytes = max_bytes
+        self.dropped_frames = 0
+        self.frames_sent = 0
+        self._socket: socket.socket | None = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def encode_frame(self, cv2: Any, frame: Any) -> bytes | None:
+        """Resize to target preview dimensions and encode as size-bounded JPEG bytes."""
+        resized = cv2.resize(frame, (self.width, self.height), interpolation=cv2.INTER_AREA)
+        jpeg_quality = int(clamp(float(self.quality), 10.0, 95.0))
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            resized,
+            [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality],
+        )
+        if not ok:
+            return None
+        payload = encoded.tobytes()
+        if len(payload) == 0 or len(payload) > self.max_bytes:
+            self.dropped_frames += 1
+            return None
+        return payload
+
+    def send_frame(self, cv2: Any, frame: Any) -> bool:
+        """Encode and transmit one JPEG datagram if it fits within max_bytes."""
+        if self._socket is None:
+            return False
+        payload = self.encode_frame(cv2, frame)
+        if payload is None:
+            return False
+        try:
+            self._socket.sendto(payload, (self.host, self.port))
+        except OSError:
+            return False
+        self.frames_sent += 1
+        return True
+
+    def close(self) -> None:
+        if self._socket is not None:
+            self._socket.close()
+            self._socket = None
+
+
+class UdpCommandListener:
+    """Non-blocking localhost UDP listener for remote CALIBRATE / TOGGLE_MODE commands."""
+
+    def __init__(self, host: str, port: int) -> None:
+        self.host = host
+        self.port = port
+        self._socket: socket.socket | None = None
+        sock: socket.socket | None = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+            sock.setblocking(False)
+            self._socket = sock
+        except OSError as exc:
+            print(
+                f"Warning: Unable to bind UDP command listener on {host}:{port}: {exc}",
+                file=sys.stderr,
+            )
+            if sock is not None:
+                sock.close()
+            self._socket = None
+
+    def poll_commands(self, max_packets: int = 32) -> list[str]:
+        """Drain queued remote UDP text commands without blocking."""
+        if self._socket is None:
+            return []
+        commands: list[str] = []
+        for _ in range(max_packets):
+            try:
+                data, _ = self._socket.recvfrom(256)
+            except BlockingIOError:
+                break
+            except ConnectionResetError:
+                continue
+            except OSError:
+                break
+            cmd = data.decode("utf-8", errors="ignore").strip().upper()
+            if cmd:
+                commands.append(cmd)
+        return commands
+
+    def close(self) -> None:
+        if self._socket is not None:
+            self._socket.close()
+            self._socket = None
+
+
+def handle_remote_command(processor: HandControlProcessor, command: str) -> str | None:
+    """Apply a remote Airframe GCS control command to the HandControlProcessor."""
+    cmd = command.strip().upper()
+    if cmd == "CALIBRATE":
+        processor.calibrate()
+        return "CALIBRATE"
+    if cmd == "TOGGLE_MODE":
+        processor.toggle_pitch_mode()
+        return "TOGGLE_MODE"
+    return None
 
 
 def _load_vision_dependencies() -> tuple[Any, Any]:
@@ -624,7 +755,31 @@ def parse_args(argv: Sequence[str] | None = None) -> ControllerConfig:
         description="Stream Toy Plane Mode flat-hand UAV controls over localhost UDP."
     )
     parser.add_argument("--host", default="127.0.0.1", help="Target UDP host (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=5005, help="Target UDP port (default: 5005)")
+    parser.add_argument("--port", type=int, default=5005, help="Target UDP control port (default: 5005)")
+    parser.add_argument(
+        "--video-port",
+        type=int,
+        default=DEFAULT_VIDEO_PORT,
+        help=f"Target UDP port for 320x180 JPEG preview frames (default: {DEFAULT_VIDEO_PORT})",
+    )
+    parser.add_argument(
+        "--command-port",
+        type=int,
+        default=DEFAULT_COMMAND_PORT,
+        help=f"Local UDP port for remote commands: CALIBRATE, TOGGLE_MODE (default: {DEFAULT_COMMAND_PORT})",
+    )
+    parser.add_argument(
+        "--jpeg-quality",
+        type=int,
+        default=PREVIEW_JPEG_QUALITY,
+        help=f"JPEG quality [10..95] for embedded preview frames (default: {PREVIEW_JPEG_QUALITY})",
+    )
+    parser.add_argument(
+        "--no-window",
+        action="store_true",
+        default=False,
+        help="Run headless without opening the external OpenCV preview window",
+    )
     parser.add_argument("--camera", type=int, default=0, help="OpenCV webcam index (default: 0)")
     parser.add_argument(
         "--pitch-mode",
@@ -648,10 +803,14 @@ def parse_args(argv: Sequence[str] | None = None) -> ControllerConfig:
     return ControllerConfig(
         host=args.host,
         port=args.port,
+        video_port=args.video_port,
+        command_port=args.command_port,
         camera_index=args.camera,
         pitch_mode=PitchMode(args.pitch_mode),
         default_throttle=clamp(args.throttle, 0.0, 1.0),
         ema_alpha=clamp(args.alpha, 0.01, 1.0),
+        no_window=bool(args.no_window),
+        jpeg_quality=int(clamp(float(args.jpeg_quality), 10.0, 95.0)),
     )
 
 
@@ -666,6 +825,15 @@ def run_controller(config: ControllerConfig) -> int:
 
     processor = HandControlProcessor(config)
     sender = UdpControlSender(config.host, config.port)
+    frame_sender = UdpFrameSender(
+        config.host,
+        config.video_port,
+        PREVIEW_WIDTH,
+        PREVIEW_HEIGHT,
+        config.jpeg_quality,
+        PREVIEW_MAX_BYTES,
+    )
+    command_listener = UdpCommandListener(config.host, config.command_port)
     hands = mp_hands.Hands(
         static_image_mode=False,
         max_num_hands=1,
@@ -703,6 +871,11 @@ def run_controller(config: ControllerConfig) -> int:
             else:
                 sample = processor.update_no_hand()
 
+            for cmd in command_listener.poll_commands():
+                action = handle_remote_command(processor, cmd)
+                if action == "TOGGLE_MODE":
+                    sample.pitch_mode = processor.pitch_mode
+
             now = time.perf_counter()
             dt = max(now - prev_time, 1e-4)
             prev_time = now
@@ -719,20 +892,28 @@ def run_controller(config: ControllerConfig) -> int:
                 config,
                 fps,
             )
-            cv2.imshow(window_name, frame)
+            frame_sender.send_frame(cv2, frame)
 
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), ord("Q"), 27):
-                break
-            if key in (ord("c"), ord("C")):
-                processor.calibrate()
-            if key in (ord("m"), ord("M")):
-                processor.toggle_pitch_mode()
+            if not config.no_window:
+                cv2.imshow(window_name, frame)
+
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), ord("Q"), 27):
+                    break
+                if key in (ord("c"), ord("C")):
+                    processor.calibrate()
+                if key in (ord("m"), ord("M")):
+                    processor.toggle_pitch_mode()
+    except KeyboardInterrupt:
+        pass
     finally:
         hands.close()
         cap.release()
         sender.close()
-        cv2.destroyAllWindows()
+        frame_sender.close()
+        command_listener.close()
+        if not config.no_window:
+            cv2.destroyAllWindows()
 
     return 0
 

@@ -61,3 +61,14 @@ This document records bugs, build/integration issues, and runtime obstacles enco
   2. Configured `COMMTIMEOUTS` with `ReadIntervalTimeout = MAXDWORD`, `ReadTotalTimeoutMultiplier = 0`, `ReadTotalTimeoutConstant = 10`, plus `PurgeComm` and `ClearCommError` recovery on non-fatal `ReadFile` errors and a `2 ms` sleep on zero-byte reads.
   3. Added `Last Error` (including exact Win32 `GetLastError()` codes) and `Last Raw Line` diagnostics to `SerialInputTelemetry` and the `ARDUINO SERIAL` sidebar section.
 - **Prevention / Notes:** Always assert both `DTR_CONTROL_ENABLE` and `RTS_CONTROL_ENABLE` with `ReadTotalTimeoutMultiplier = 0` for non-overlapped Win32 serial readers targeting Arduino/CH340 adapters, and surface raw line + OS error telemetry in the GCS inspector.
+
+### OBS-005: Raylib 5.5 Default-Disabled JPEG Decoding and Win32/Raylib Socket Header Collisions
+- **Date:** 2026-12-08
+- **Component:** `CMakeLists.txt` / Raylib `rtextures` / `VisionFrameReceiver`
+- **Symptom:** Calling `LoadImageFromMemory(".jpg", ...)` on default Raylib 5.5 builds fails to decode JPEG payloads (`IMAGE: Data format not supported`), and mixing `<winsock2.h>` with `"raylib.h"` in the same C++ translation unit risks Win32 macro/symbol collisions (`Rectangle`, `CloseWindow`, `ShowCursor`, `DrawText`, `LoadImage`).
+- **Root Cause:** Raylib 5.5 comments out `#define SUPPORT_FILEFORMAT_JPG 1` in `src/config.h` by default, causing `rtextures.c` to define `STBI_NO_JPEG` and exclude JPEG support in `stb_image`. On Windows, Winsock headers transitively include Windows declarations unless GDI/USER APIs are suppressed and included cleanly before `raylib.h`.
+- **Fix / Resolution:**
+  1. Defined `SUPPORT_FILEFORMAT_JPG=1` on the `raylib` CMake target (`target_compile_definitions(raylib PRIVATE SUPPORT_FILEFORMAT_JPG=1)`).
+  2. Defined `WIN32_LEAN_AND_MEAN`, `NOMINMAX`, `NOGDI`, and `NOUSER` before including `<winsock2.h>` and `<ws2tcpip.h>`, and ordered platform socket headers before `"input/VisionFrameReceiver.h"` (which includes `"raylib.h"`).
+  3. Bracketed `LoadImageFromMemory` with `SetTraceLogLevel(LOG_WARNING)` / `SetTraceLogLevel(LOG_INFO)` to suppress per-frame console log spam.
+- **Prevention / Notes:** Keep platform socket/Win32 headers strictly isolated inside `.cpp` files (never public headers) and verify `SUPPORT_FILEFORMAT_*` flags in Raylib `config.h` whenever decoding new image formats in memory.

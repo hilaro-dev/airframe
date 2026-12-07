@@ -36,6 +36,9 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(raylib imgui rlimgui)
 
+# Enable JPEG decoding in Raylib (LoadImageFromMemory(".jpg", ...)) for embedded Vision camera frames
+target_compile_definitions(raylib PRIVATE SUPPORT_FILEFORMAT_JPG=1)
+
 add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -66,6 +69,8 @@ add_executable(airframe
     src/main.cpp
     src/input/KeyboardInput.cpp
     src/input/SerialInput.cpp
+    src/input/VisionFrameReceiver.cpp
+    src/input/VisionProcess.cpp
     src/input/VisionUdpInput.cpp
     src/physics/FlightModel.cpp
     src/ui/FlightHud.cpp
@@ -82,6 +87,21 @@ target_link_libraries(airframe PRIVATE
 )
 if(WIN32)
     target_link_libraries(airframe PRIVATE ws2_32)
+
+    # Hide the console window on Windows Release (and other non-Debug) builds
+    # while preserving int main() as the entry point and keeping console output in Debug.
+    set_target_properties(airframe PROPERTIES
+        WIN32_EXECUTABLE $<NOT:$<CONFIG:Debug>>
+    )
+    if(MSVC)
+        target_link_options(airframe PRIVATE
+            $<$<NOT:$<CONFIG:Debug>>:/ENTRY:mainCRTStartup>
+        )
+    elseif(MINGW)
+        target_link_options(airframe PRIVATE
+            $<$<NOT:$<CONFIG:Debug>>:-mwindows>
+        )
+    endif()
 endif()
 
 if(MSVC)
@@ -94,5 +114,14 @@ add_custom_command(TARGET airframe POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${CMAKE_CURRENT_SOURCE_DIR}/assets
         $<TARGET_FILE_DIR:airframe>/assets
-    COMMENT "Copying runtime font assets to output directory"
+    COMMENT "Copying runtime assets to output directory"
+)
+
+add_custom_command(TARGET airframe POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        $<TARGET_FILE_DIR:airframe>/vision
+    COMMAND ${CMAKE_COMMAND} -E copy
+        ${CMAKE_CURRENT_SOURCE_DIR}/vision/hand_controller.py
+        $<TARGET_FILE_DIR:airframe>/vision/hand_controller.py
+    COMMENT "Copying Vision hand controller script to output directory"
 )

@@ -2,6 +2,7 @@
 
 #include "imgui.h"
 #include "raylib.h"
+#include "rlImGui.h"
 
 #include <algorithm>
 #include <cmath>
@@ -118,10 +119,26 @@ std::string FindFirstExistingFont(const std::vector<std::filesystem::path>& cand
     std::error_code ec;
     for (const std::filesystem::path& path : candidates) {
         if (!path.empty() && std::filesystem::is_regular_file(path, ec)) {
-            return path.string();
+            return path.u8string();
         }
     }
     return {};
+}
+
+void AppendAssetFontRoots(std::vector<std::filesystem::path>& out,
+                          const std::filesystem::path& baseDir) {
+    std::filesystem::path dir = baseDir.lexically_normal();
+    if (!dir.has_filename() && dir.has_parent_path()) {
+        dir = dir.parent_path();
+    }
+    out.push_back(dir / "assets" / "fonts");
+    if (dir.has_parent_path()) {
+        const std::filesystem::path parent = dir.parent_path();
+        out.push_back(parent / "assets" / "fonts");
+        if (parent.has_parent_path()) {
+            out.push_back(parent.parent_path() / "assets" / "fonts");
+        }
+    }
 }
 
 void DrawVerticalSeparator(float height, ImU32 borderCol) {
@@ -295,6 +312,42 @@ void EnforceAircraftConfigInvariants(AircraftConfig& config) noexcept {
     config.attitudeStiffness = std::clamp(config.attitudeStiffness, 0.5f, 20.0f);
 }
 
+void DrawVisionTrackerStatus(const char* scopeId,
+                             const VisionProcessTelemetry& visionProcess,
+                             const ThemePalette& palette,
+                             bool& retryRequested) {
+    ImGui::PushID(scopeId);
+    ImVec4 stateColor = palette.textMuted;
+    switch (visionProcess.state) {
+        case VisionProcessState::Running:
+            stateColor = palette.accentGreen;
+            break;
+        case VisionProcessState::Starting:
+        case VisionProcessState::Error:
+            stateColor = palette.accentAmber;
+            break;
+        case VisionProcessState::Stopped:
+            stateColor = palette.textMuted;
+            break;
+    }
+
+    DrawKeyValueRow(
+        "Tracker",
+        VisionProcessStateToString(visionProcess.state),
+        palette,
+        stateColor);
+
+    if (!visionProcess.lastLaunchError.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, palette.accentAmber);
+        ImGui::TextWrapped("%s", visionProcess.lastLaunchError.c_str());
+        ImGui::PopStyleColor();
+        if (ImGui::Button("Retry Tracker", ImVec2(-1.0f, 0.0f))) {
+            retryRequested = true;
+        }
+    }
+    ImGui::PopID();
+}
+
 }  // namespace
 
 void GcsLayout::LoadFonts() {
@@ -304,18 +357,12 @@ void GcsLayout::LoadFonts() {
     std::vector<std::filesystem::path> assetDirs;
     const char* appDirRaw = GetApplicationDirectory();
     if (appDirRaw != nullptr && appDirRaw[0] != '\0') {
-        assetDirs.push_back(std::filesystem::path(appDirRaw) / "assets" / "fonts");
+        AppendAssetFontRoots(assetDirs, std::filesystem::path(appDirRaw));
     }
     std::error_code ec;
     const std::filesystem::path cwd = std::filesystem::current_path(ec);
     if (!ec) {
-        assetDirs.push_back(cwd / "assets" / "fonts");
-        if (cwd.has_parent_path()) {
-            assetDirs.push_back(cwd.parent_path() / "assets" / "fonts");
-            if (cwd.parent_path().has_parent_path()) {
-                assetDirs.push_back(cwd.parent_path().parent_path() / "assets" / "fonts");
-            }
-        }
+        AppendAssetFontRoots(assetDirs, cwd);
     }
 
     std::vector<std::filesystem::path> uiCandidates;
@@ -468,6 +515,8 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                                  ControlMode& controlMode,
                                  VisionUdpConfig& visionConfig,
                                  const VisionUdpTelemetry& visionTelemetry,
+                                 const VisionFrameView& visionFrame,
+                                 const VisionProcessTelemetry& visionProcess,
                                  SerialInputConfig& serialConfig,
                                  const SerialInputTelemetry& serialTelemetry,
                                  int screenWidth,
@@ -530,7 +579,7 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(p.textMuted, "Input");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(128.0f);
+        ImGui::SetNextItemWidth(122.0f);
         if (ImGui::BeginCombo("##InputSource", InputSourceToString(inputSource_))) {
             const bool isKeyboard = (inputSource_ == InputSource::Keyboard);
             if (ImGui::Selectable("Keyboard", isKeyboard)) {
@@ -567,7 +616,7 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(p.textMuted, "Mode");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(98.0f);
+        ImGui::SetNextItemWidth(92.0f);
         if (ImGui::BeginCombo("##ControlMode", ControlModeToString(controlMode))) {
             const bool isRate = (controlMode == ControlMode::Rate);
             if (ImGui::Selectable("Rate", isRate)) {
@@ -628,8 +677,26 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                              p.accentGreenHover,
                              p.accentGreenActive,
                              p.activeBtnText,
-                             68.0f)) {
+                             66.0f)) {
             hudVisible_ = !hudVisible_;
+        }
+
+        ImGui::SameLine(0.0f, 4.0f);
+        if (DrawAccentButton(cameraFeedVisible_ ? "Cam: ON###CameraFeedToggle" : "Cam: OFF###CameraFeedToggle",
+                             cameraFeedVisible_,
+                             p.accentGreen,
+                             p.accentGreenHover,
+                             p.accentGreenActive,
+                             p.activeBtnText,
+                             72.0f)) {
+            cameraFeedVisible_ = !cameraFeedVisible_;
+            if (cameraFeedVisible_) {
+                sidebarOpen_ = true;
+            }
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Toggle embedded Camera Feed (UDP :%u)",
+                              static_cast<unsigned>(visionFrame.videoPort));
         }
 
         DrawVerticalSeparator(itemHeight, p.u32Border);
@@ -701,6 +768,116 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                 sidebarOpen_ = false;
             }
             ImGui::Separator();
+
+            if (cameraFeedVisible_) {
+                if (ImGui::CollapsingHeader("CAMERA FEED", ImGuiTreeNodeFlags_DefaultOpen)) {
+                    const float availWidth = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+                    const int feedW = static_cast<int>(std::floor(availWidth));
+                    const int feedH = std::max(
+                        68,
+                        static_cast<int>(std::lround(static_cast<float>(feedW) * 9.0f / 16.0f)));
+
+                    if (visionFrame.hasLiveFrame &&
+                        visionFrame.texture != nullptr &&
+                        visionFrame.texture->id != 0) {
+                        rlImGuiImageSize(visionFrame.texture, feedW, feedH);
+                        ImGui::GetWindowDrawList()->AddRect(
+                            ImGui::GetItemRectMin(),
+                            ImGui::GetItemRectMax(),
+                            p.u32Border,
+                            0.0f,
+                            0,
+                            1.0f);
+                    } else {
+                        ImGui::Dummy(ImVec2(static_cast<float>(feedW), static_cast<float>(feedH)));
+                        const ImVec2 pMin = ImGui::GetItemRectMin();
+                        const ImVec2 pMax = ImGui::GetItemRectMax();
+                        ImDrawList* drawList = ImGui::GetWindowDrawList();
+                        drawList->AddRectFilled(pMin, pMax, p.u32TrackBg);
+                        drawList->AddRect(pMin, pMax, p.u32Border, 0.0f, 0, 1.0f);
+
+                        char msgBuf[96];
+                        ImVec4 msgColor = p.textMuted;
+                        if (visionFrame.bindError) {
+                            std::snprintf(
+                                msgBuf,
+                                sizeof(msgBuf),
+                                "UDP bind error on :%u",
+                                static_cast<unsigned>(visionFrame.videoPort));
+                            msgColor = p.accentAmber;
+                        } else {
+                            std::snprintf(
+                                msgBuf,
+                                sizeof(msgBuf),
+                                "Waiting for camera stream on :%u...",
+                                static_cast<unsigned>(visionFrame.videoPort));
+                        }
+
+                        const float wrapWidth = std::max(40.0f, static_cast<float>(feedW) - 24.0f);
+                        const ImVec2 textSize = ImGui::CalcTextSize(msgBuf, nullptr, false, wrapWidth);
+                        const ImVec2 textPos(
+                            pMin.x + std::max(8.0f, 0.5f * (static_cast<float>(feedW) - textSize.x)),
+                            pMin.y + std::max(8.0f, 0.5f * (static_cast<float>(feedH) - textSize.y)));
+                        drawList->PushClipRect(pMin, pMax, true);
+                        drawList->AddText(
+                            ImGui::GetFont(),
+                            ImGui::GetFontSize(),
+                            textPos,
+                            ImGui::ColorConvertFloat4ToU32(msgColor),
+                            msgBuf,
+                            nullptr,
+                            wrapWidth);
+                        drawList->PopClipRect();
+                    }
+
+                    ImGui::Spacing();
+                    const float spacingX = ImGui::GetStyle().ItemSpacing.x;
+                    if (availWidth >= 306.0f) {
+                        const float btnW = 0.5f * (availWidth - spacingX);
+                        if (ImGui::Button("Calibrate Neutral###CamCalibrate", ImVec2(btnW, 0.0f))) {
+                            actions.visionCalibrateRequested = true;
+                        }
+                        ImGui::SameLine(0.0f, spacingX);
+                        if (ImGui::Button("Toggle Pitch Mode###CamToggleMode", ImVec2(btnW, 0.0f))) {
+                            actions.visionTogglePitchModeRequested = true;
+                        }
+                    } else {
+                        if (ImGui::Button("Calibrate Neutral###CamCalibrate", ImVec2(-1.0f, 0.0f))) {
+                            actions.visionCalibrateRequested = true;
+                        }
+                        if (ImGui::Button("Toggle Pitch Mode###CamToggleMode", ImVec2(-1.0f, 0.0f))) {
+                            actions.visionTogglePitchModeRequested = true;
+                        }
+                    }
+
+                    char streamBuf[32];
+                    ImVec4 streamColor = p.textMuted;
+                    if (visionFrame.hasLiveFrame) {
+                        std::snprintf(
+                            streamBuf,
+                            sizeof(streamBuf),
+                            "LIVE %.0f FPS",
+                            visionFrame.frameRateHz);
+                        streamColor = p.accentGreen;
+                    } else if (visionFrame.bindError) {
+                        std::snprintf(streamBuf, sizeof(streamBuf), "BIND ERROR");
+                        streamColor = p.accentAmber;
+                    } else {
+                        std::snprintf(
+                            streamBuf,
+                            sizeof(streamBuf),
+                            "WAITING :%u",
+                            static_cast<unsigned>(visionFrame.videoPort));
+                    }
+                    DrawKeyValueRow("Stream", streamBuf, p, streamColor, monoFont_);
+                    DrawVisionTrackerStatus(
+                        "CamTracker",
+                        visionProcess,
+                        p,
+                        actions.visionRetryTrackerRequested);
+                    ImGui::Spacing();
+                }
+            }
 
             const bool visionActive = (inputSource_ == InputSource::VisionUdp);
             const bool serialActive = (inputSource_ == InputSource::ArduinoSerial);
@@ -829,6 +1006,11 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
                     char rateBuf[24];
                     std::snprintf(rateBuf, sizeof(rateBuf), "%.1f Hz", visionTelemetry.packetRateHz);
                     DrawKeyValueRow("Packet Rate", rateBuf, p, p.text, monoFont_);
+                    DrawVisionTrackerStatus(
+                        "VisionTracker",
+                        visionProcess,
+                        p,
+                        actions.visionRetryTrackerRequested);
 
                     ImGui::Spacing();
                     DrawTuningSlider(
@@ -852,6 +1034,7 @@ GcsLayoutActions GcsLayout::Draw(ControlState& controlState,
 
                     ImGui::Spacing();
                     ImGui::Separator();
+                    ImGui::Checkbox("Camera Feed", &cameraFeedVisible_);
                     ImGui::Checkbox("Keyboard Throttle", &visionKeyboardThrottle_);
                     ImGui::Checkbox("Lock Pitch to Keyboard", &visionLockPitchToKeyboard_);
                     ImGui::Spacing();
@@ -1127,6 +1310,10 @@ bool GcsLayout::IsSidebarOpen() const noexcept {
 
 bool GcsLayout::IsHudVisible() const noexcept {
     return hudVisible_;
+}
+
+bool GcsLayout::IsCameraFeedVisible() const noexcept {
+    return cameraFeedVisible_;
 }
 
 bool GcsLayout::IsDarkMode() const noexcept {

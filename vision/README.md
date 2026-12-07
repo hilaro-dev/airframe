@@ -24,13 +24,16 @@ pip install -r vision/requirements.txt
 
 1. Launch Airframe GCS (`.\build\Debug\airframe.exe` or `./build/airframe`).
 2. In the top bar **Input** dropdown, select **Vision UDP** (auto-selects **Stabilized** control mode, with **Keyboard Throttle** enabled by default).
-3. Start the vision controller:
+3. Start the vision controller (either with its OpenCV debug window or headless inside Airframe GCS):
 
 ```powershell
 python vision/hand_controller.py
+python vision/hand_controller.py --no-window
 ```
 
-Optional flags: `--host 127.0.0.1`, `--port 5005`, `--camera 0`, `--pitch-mode nose-tilt|height`, `--alpha 0.35`, `--throttle 0.5`.
+4. In Airframe GCS, toggle **Cam: ON/OFF** in the top bar (or **Camera Feed** under **VISION UDP**) to view the embedded `320x180` JPEG preview (`127.0.0.1:5006`) and click **Calibrate Neutral** or **Toggle Pitch Mode** (sent over UDP `127.0.0.1:5007`).
+
+Optional flags: `--host 127.0.0.1`, `--port 5005`, `--video-port 5006`, `--command-port 5007`, `--jpeg-quality 70`, `--no-window`, `--camera 0`, `--pitch-mode nose-tilt|height`, `--alpha 0.35`, `--throttle 0.5`.
 
 ## Toy Plane Mode Controls & Hotkeys
 

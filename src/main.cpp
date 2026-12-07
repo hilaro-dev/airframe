@@ -1,6 +1,8 @@
 #include "core/ControlState.h"
 #include "input/KeyboardInput.h"
 #include "input/SerialInput.h"
+#include "input/VisionFrameReceiver.h"
+#include "input/VisionProcess.h"
 #include "input/VisionUdpInput.h"
 #include "physics/AircraftConfig.h"
 #include "physics/FlightModel.h"
@@ -24,7 +26,7 @@ constexpr Color kDarkClearColor{28, 28, 30, 255};     // #1C1C1E
 int main() {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     InitWindow(1280, 720, "Airframe GCS");
-    SetWindowMinSize(1140, 560);
+    SetWindowMinSize(1240, 560);
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
 
@@ -32,6 +34,8 @@ int main() {
     airframe::KeyboardInput keyboardInput{};
     airframe::SerialInput serialInput{};
     airframe::VisionUdpInput visionUdpInput{};
+    airframe::VisionFrameReceiver visionFrameReceiver{};
+    airframe::VisionProcess visionProcess{};
     airframe::FlightModel flightModel{
         airframe::AircraftConfig{},
         airframe::FlightPhysicsMode::SimplifiedKinematic
@@ -47,6 +51,7 @@ int main() {
     rlImGuiEndInitImGui();
 
     visionUdpInput.Initialize();
+    visionFrameReceiver.Initialize();
     worldRenderer.Initialize();
     cameraController.Reset(
         flightModel.GetState(),
@@ -58,6 +63,7 @@ int main() {
     int viewportHeight = 0;
     airframe::InputSource previousInputSource = gcsLayout.GetInputSource();
     bool previousVisionKbThrottle = gcsLayout.IsVisionKeyboardThrottleEnabled();
+    bool previousWantVisionTracker = false;
 
     while (!WindowShouldClose()) {
         const float rawDt = GetFrameTime();
@@ -126,6 +132,28 @@ int main() {
             gcsLayout.IsPaused(),
             visionMask);
 
+        const bool decodeCameraFeed =
+            gcsLayout.IsCameraFeedVisible() && gcsLayout.IsSidebarOpen();
+        visionFrameReceiver.Update(dt, decodeCameraFeed);
+
+        const airframe::VisionUdpTelemetry visionTelemetry = visionUdpInput.GetTelemetry();
+        const airframe::VisionFrameView visionFrameView = visionFrameReceiver.GetView();
+        const bool wantVisionTracker = visionActive || gcsLayout.IsCameraFeedVisible();
+        const bool hasVisionActivity =
+            visionFrameView.hasLiveFrame ||
+            visionFrameView.hasRecentPackets ||
+            (visionTelemetry.status == airframe::VisionLinkStatus::Connected);
+
+        if (wantVisionTracker && !previousWantVisionTracker) {
+            if (!visionProcess.IsRunning() && !hasVisionActivity) {
+                visionProcess.Start();
+            }
+        } else if (!wantVisionTracker && previousWantVisionTracker) {
+            visionProcess.Stop();
+        }
+        previousWantVisionTracker = wantVisionTracker;
+        visionProcess.Update(dt, hasVisionActivity);
+
         if (!gcsLayout.IsPaused()) {
             flightModel.Update(controlState, dt);
         }
@@ -191,7 +219,9 @@ int main() {
             flightModel.GetMutableConfig(),
             controlMode,
             visionUdpInput.GetMutableConfig(),
-            visionUdpInput.GetTelemetry(),
+            visionTelemetry,
+            visionFrameView,
+            visionProcess.GetTelemetry(),
             serialInput.GetMutableConfig(),
             serialInput.GetTelemetry(),
             screenWidth,
@@ -207,6 +237,15 @@ int main() {
         }
         if (actions.serialDisconnectRequested) {
             serialInput.Disconnect();
+        }
+        if (actions.visionCalibrateRequested) {
+            visionFrameReceiver.SendCalibrate();
+        }
+        if (actions.visionTogglePitchModeRequested) {
+            visionFrameReceiver.SendToggleMode();
+        }
+        if (actions.visionRetryTrackerRequested) {
+            visionProcess.Start();
         }
 
         if (actions.resetRequested) {
@@ -227,6 +266,8 @@ int main() {
     }
 
     serialInput.Disconnect();
+    visionProcess.Stop();
+    visionFrameReceiver.Shutdown();
     visionUdpInput.Shutdown();
     worldRenderer.Shutdown();
     rlImGuiShutdown();
