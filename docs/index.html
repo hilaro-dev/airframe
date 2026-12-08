@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Airframe GCS — Web Flight Simulator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./web/style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.174.0/build/three.module.js",
+        "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar" aria-label="Primary Controls">
+      <div class="topbar-group brand-group">
+        <span class="brand-title">AIRFRAME GCS</span>
+      </div>
+
+      <div class="topbar-divider" aria-hidden="true"></div>
+
+      <div class="topbar-group">
+        <button id="btn-pause" type="button" class="btn">Pause</button>
+        <span id="sim-status-badge" class="status-badge status-green">RUN</span>
+        <button id="btn-reset" type="button" class="btn">Reset</button>
+      </div>
+
+      <div class="topbar-divider" aria-hidden="true"></div>
+
+      <div class="topbar-group">
+        <label class="topbar-label" for="select-input-source">Input</label>
+        <select id="select-input-source" class="select-ctrl">
+          <option value="keyboard" selected>Keyboard</option>
+          <option value="vision">Vision</option>
+        </select>
+      </div>
+
+      <div class="topbar-divider" aria-hidden="true"></div>
+
+      <div class="topbar-group">
+        <label class="topbar-label" for="select-flight-mode">Mode</label>
+        <select id="select-flight-mode" class="select-ctrl">
+          <option value="rate" selected>Rate</option>
+          <option value="stabilized">Stabilized</option>
+        </select>
+      </div>
+
+      <div class="topbar-divider" aria-hidden="true"></div>
+
+      <div class="topbar-group" role="group" aria-label="Camera View">
+        <span class="topbar-label">Camera</span>
+        <div class="segmented-group">
+          <button type="button" class="btn cam-btn active" data-cam="chase">1: Chase</button>
+          <button type="button" class="btn cam-btn" data-cam="cockpit">2: Cockpit</button>
+          <button type="button" class="btn cam-btn" data-cam="orbit">3: Orbit</button>
+        </div>
+      </div>
+
+      <div class="topbar-divider" aria-hidden="true"></div>
+
+      <div class="topbar-group">
+        <button id="btn-hud-toggle" type="button" class="btn active-green">HUD: ON</button>
+        <button id="btn-cam-toggle" type="button" class="btn">Cam: OFF</button>
+      </div>
+
+      <div class="topbar-divider" aria-hidden="true"></div>
+
+      <div class="topbar-group" role="group" aria-label="Color Theme">
+        <div class="segmented-group">
+          <button id="btn-theme-light" type="button" class="btn active">Light</button>
+          <button id="btn-theme-dark" type="button" class="btn">Dark</button>
+        </div>
+      </div>
+
+      <div class="topbar-spacer"></div>
+
+      <div class="topbar-group">
+        <button id="btn-panel-toggle" type="button" class="btn">Hide Panel</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <main id="viewport-container" class="viewport" aria-label="3D Flight Viewport">
+        <canvas id="viewport-canvas"></canvas>
+        <canvas id="hud-canvas"></canvas>
+      </main>
+
+      <aside id="sidebar" class="sidebar" aria-label="Inspector Panel">
+        <div class="sidebar-header">
+          <span class="sidebar-title">INSPECTOR</span>
+          <button id="btn-sidebar-hide" type="button" class="btn btn-compact">Hide</button>
+        </div>
+
+        <div class="sidebar-scroll">
+          <details id="section-camera-feed" class="inspector-section" open hidden>
+            <summary>CAMERA FEED</summary>
+            <div class="section-body">
+              <div class="vision-preview-wrap">
+                <canvas id="vision-canvas" width="480" height="270"></canvas>
+                <video id="vision-video" playsinline muted hidden></video>
+              </div>
+
+              <div class="btn-row-2">
+                <button id="btn-vision-calibrate" type="button" class="btn">Calibrate Neutral</button>
+                <button id="btn-vision-pitch-mode" type="button" class="btn">Toggle Pitch Mode</button>
+              </div>
+
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-key">Tracker</span>
+                  <span id="val-vision-tracker" class="kv-val mono text-muted">STOPPED</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Pitch Mode</span>
+                  <span id="val-vision-pitch-mode" class="kv-val mono">NOSE-TILT</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Calibration</span>
+                  <span id="val-vision-calibration" class="kv-val mono text-amber">UNSET</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Tracking Rate</span>
+                  <span id="val-vision-fps" class="kv-val mono">0.0 FPS</span>
+                </div>
+              </div>
+
+              <div id="vision-error-box" class="error-box" hidden>
+                <p id="val-vision-error" class="error-text"></p>
+                <button id="btn-vision-retry" type="button" class="btn btn-full">Retry Camera</button>
+              </div>
+            </div>
+          </details>
+
+          <details id="section-vision-config" class="inspector-section" open hidden>
+            <summary>VISION CONTROLLER</summary>
+            <div class="section-body">
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-key">Hand Lock</span>
+                  <span id="val-vision-hand-lock" class="kv-val mono text-amber">NO HAND</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Control Link</span>
+                  <span id="val-vision-link" class="kv-val mono text-amber">INACTIVE</span>
+                </div>
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="slider-vision-deadzone">Deadzone</label>
+                  <span id="val-vision-deadzone" class="slider-val mono">0.08</span>
+                </div>
+                <input id="slider-vision-deadzone" class="range-input" type="range" min="0.00" max="0.30" step="0.01" value="0.08">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="slider-vision-smoothing">Smoothing</label>
+                  <span id="val-vision-smoothing" class="slider-val mono">0.55</span>
+                </div>
+                <input id="slider-vision-smoothing" class="range-input" type="range" min="0.00" max="0.90" step="0.05" value="0.55">
+              </div>
+
+              <div class="checkbox-list">
+                <label class="checkbox-row" for="chk-vision-cam-feed">
+                  <input id="chk-vision-cam-feed" type="checkbox">
+                  <span>Camera Feed</span>
+                </label>
+                <label class="checkbox-row" for="chk-vision-kb-throttle">
+                  <input id="chk-vision-kb-throttle" type="checkbox" checked>
+                  <span>Keyboard Throttle</span>
+                </label>
+                <label class="checkbox-row" for="chk-vision-lock-pitch">
+                  <input id="chk-vision-lock-pitch" type="checkbox">
+                  <span>Lock Pitch to Keyboard</span>
+                </label>
+              </div>
+
+              <p class="helper-note">
+                Hold hand flat like a toy plane. Tilt forward/back for pitch, bank left/right for roll.
+              </p>
+            </div>
+          </details>
+
+          <details class="inspector-section" open>
+            <summary>CONTROL STATE</summary>
+            <div class="section-body">
+              <div class="meter-block">
+                <div class="meter-row">
+                  <span id="label-ctrl-pitch" class="meter-label">Pitch (W/S)</span>
+                  <span id="val-ctrl-pitch" class="meter-val mono">+0.00</span>
+                </div>
+                <div class="meter-track bidirectional">
+                  <div id="bar-ctrl-pitch" class="meter-fill"></div>
+                  <div class="meter-center-tick"></div>
+                </div>
+              </div>
+
+              <div class="meter-block">
+                <div class="meter-row">
+                  <span id="label-ctrl-roll" class="meter-label">Roll (A/D)</span>
+                  <span id="val-ctrl-roll" class="meter-val mono">+0.00</span>
+                </div>
+                <div class="meter-track bidirectional">
+                  <div id="bar-ctrl-roll" class="meter-fill"></div>
+                  <div class="meter-center-tick"></div>
+                </div>
+              </div>
+
+              <div class="meter-block">
+                <div class="meter-row">
+                  <span id="label-ctrl-yaw" class="meter-label">Yaw (Q/E)</span>
+                  <span id="val-ctrl-yaw" class="meter-val mono">+0.00</span>
+                </div>
+                <div class="meter-track bidirectional">
+                  <div id="bar-ctrl-yaw" class="meter-fill"></div>
+                  <div class="meter-center-tick"></div>
+                </div>
+              </div>
+
+              <div class="meter-block">
+                <div class="meter-row">
+                  <span id="label-ctrl-throttle" class="meter-label">Throttle (Up/Down)</span>
+                  <span id="val-ctrl-throttle" class="meter-val mono">  0%</span>
+                </div>
+                <div class="meter-track unidirectional">
+                  <div id="bar-ctrl-throttle" class="meter-fill meter-fill-green"></div>
+                </div>
+              </div>
+
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-key">Camera (C / 1-3)</span>
+                  <span id="val-ctrl-camera" class="kv-val text-blue">Chase</span>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <details class="inspector-section" open>
+            <summary>TELEMETRY</summary>
+            <div class="section-body">
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-key">Flight State</span>
+                  <span id="val-telem-state" class="kv-val text-amber">GROUNDED</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Airspeed</span>
+                  <span id="val-telem-airspeed" class="kv-val mono"> 0.0 m/s ( 0 kt)</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Altitude</span>
+                  <span id="val-telem-altitude" class="kv-val mono">  0.0 m</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Climb Rate</span>
+                  <span id="val-telem-vspeed" class="kv-val mono"> +0.0 m/s</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Pitch</span>
+                  <span id="val-telem-pitch" class="kv-val mono"> +0.0 deg</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Roll</span>
+                  <span id="val-telem-roll" class="kv-val mono"> +0.0 deg</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Yaw / Heading</span>
+                  <span id="val-telem-heading" class="kv-val mono">000.0 deg</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Throttle</span>
+                  <span id="val-telem-throttle" class="kv-val mono text-muted">  0%</span>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <details class="inspector-section">
+            <summary>PHYSICS TUNING</summary>
+            <div class="section-body">
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-key">Physics Mode</span>
+                  <span class="kv-val">Kinematic</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Control Mode</span>
+                  <span id="val-tuning-mode" class="kv-val text-blue">Rate</span>
+                </div>
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-minFlightSpeed">Min Flight Speed</label>
+                  <span id="val-tune-minFlightSpeed" class="slider-val mono">11.0 m/s</span>
+                </div>
+                <input id="tune-minFlightSpeed" class="range-input tuning-slider" data-key="minFlightSpeed" type="range" min="4.0" max="35.0" step="0.5" value="11.0">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-takeoffSpeed">Takeoff Speed</label>
+                  <span id="val-tune-takeoffSpeed" class="slider-val mono">14.0 m/s</span>
+                </div>
+                <input id="tune-takeoffSpeed" class="range-input tuning-slider" data-key="takeoffSpeed" type="range" min="5.0" max="40.0" step="0.5" value="14.0">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-maxSpeed">Max Speed</label>
+                  <span id="val-tune-maxSpeed" class="slider-val mono">52.0 m/s</span>
+                </div>
+                <input id="tune-maxSpeed" class="range-input tuning-slider" data-key="maxSpeed" type="range" min="20.0" max="120.0" step="1.0" value="52.0">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-pitchRate">Pitch Rate</label>
+                  <span id="val-tune-pitchRate" class="slider-val mono">1.35 rad/s</span>
+                </div>
+                <input id="tune-pitchRate" class="range-input tuning-slider" data-key="pitchRate" type="range" min="0.30" max="3.50" step="0.05" value="1.35">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-rollRate">Roll Rate</label>
+                  <span id="val-tune-rollRate" class="slider-val mono">2.10 rad/s</span>
+                </div>
+                <input id="tune-rollRate" class="range-input tuning-slider" data-key="rollRate" type="range" min="0.50" max="5.00" step="0.05" value="2.10">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-yawRate">Yaw Rate</label>
+                  <span id="val-tune-yawRate" class="slider-val mono">0.85 rad/s</span>
+                </div>
+                <input id="tune-yawRate" class="range-input tuning-slider" data-key="yawRate" type="range" min="0.20" max="2.50" step="0.05" value="0.85">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-turnRateFromBank">Bank Turn Gain</label>
+                  <span id="val-tune-turnRateFromBank" class="slider-val mono">1.15</span>
+                </div>
+                <input id="tune-turnRateFromBank" class="range-input tuning-slider" data-key="turnRateFromBank" type="range" min="0.00" max="3.00" step="0.05" value="1.15">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-maxPitchAngleDeg">Max Pitch Angle</label>
+                  <span id="val-tune-maxPitchAngleDeg" class="slider-val mono">35.0 deg</span>
+                </div>
+                <input id="tune-maxPitchAngleDeg" class="range-input tuning-slider" data-key="maxPitchAngleDeg" type="range" min="10.0" max="65.0" step="1.0" value="35.0">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-maxRollAngleDeg">Max Roll Angle</label>
+                  <span id="val-tune-maxRollAngleDeg" class="slider-val mono">60.0 deg</span>
+                </div>
+                <input id="tune-maxRollAngleDeg" class="range-input tuning-slider" data-key="maxRollAngleDeg" type="range" min="15.0" max="80.0" step="1.0" value="60.0">
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-header">
+                  <label class="slider-label" for="tune-attitudeStiffness">Attitude Stiffness</label>
+                  <span id="val-tune-attitudeStiffness" class="slider-val mono">5.5</span>
+                </div>
+                <input id="tune-attitudeStiffness" class="range-input tuning-slider" data-key="attitudeStiffness" type="range" min="1.5" max="12.0" step="0.5" value="5.5">
+              </div>
+
+              <button id="btn-restore-defaults" type="button" class="btn btn-full">Restore Defaults</button>
+            </div>
+          </details>
+
+          <details class="inspector-section" open>
+            <summary>SYSTEM</summary>
+            <div class="section-body">
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-key">Simulation</span>
+                  <span id="val-sys-sim" class="kv-val text-green">RUNNING</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Input Source</span>
+                  <span id="val-sys-input" class="kv-val">Keyboard</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Flight Mode</span>
+                  <span id="val-sys-mode" class="kv-val">Rate</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Theme</span>
+                  <span id="val-sys-theme" class="kv-val">Light</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Viewport</span>
+                  <span id="val-sys-viewport" class="kv-val mono">0x0</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">Frame Rate</span>
+                  <span id="val-sys-fps" class="kv-val mono">0 FPS</span>
+                </div>
+              </div>
+
+              <div class="keybind-grid" aria-label="Keyboard Controls">
+                <div class="keybind-row"><span class="kbd mono">W / S</span><span>Pitch</span></div>
+                <div class="keybind-row"><span class="kbd mono">A / D</span><span>Roll</span></div>
+                <div class="keybind-row"><span class="kbd mono">Q / E</span><span>Yaw</span></div>
+                <div class="keybind-row"><span class="kbd mono">Up / Dn</span><span>Throttle</span></div>
+                <div class="keybind-row"><span class="kbd mono">C / 1-3</span><span>Camera</span></div>
+                <div class="keybind-row"><span class="kbd mono">R</span><span>Reset</span></div>
+                <div class="keybind-row"><span class="kbd mono">Space</span><span>Pause</span></div>
+              </div>
+            </div>
+          </details>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="./web/main.js"></script>
+</body>
+</html>
